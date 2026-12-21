@@ -1,0 +1,21 @@
+name: Backend tests
+on:
+  push:
+    paths: ['backend/**', '.github/workflows/backend-tests.yml']
+  pull_request:
+    paths: ['backend/**']
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      # Test dùng DB giả (tests/conftest.py), không cần MySQL và không đụng DB thật.
+      - run: python -m pytest tests -q

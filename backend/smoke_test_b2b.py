@@ -242,6 +242,8 @@ def main():
     CREATED["orders"].append(ro)
     client.patch(f"/api/orders/{ro}/status", json={"Status": "Accepted"}, headers=hdr(admin))
     stock_after_sale = stock("P001")
+    # Quy tắc mới: chỉ trả hàng khi đơn đã Completed
+    client.patch(f"/api/orders/{ro}/status", json={"Status": "Completed"}, headers=hdr(admin))
 
     r = client.post("/api/returns", json={"OriginalOrderID": ro, "Quantity": 3, "Reason": "Smoke test"},
                     headers=hdr(customer))

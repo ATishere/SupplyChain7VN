@@ -254,7 +254,7 @@ const ROLE_VI = {
 const TXN_VI = {
   GoodsReceipt: "Nhập hàng (GRN)", SalesIssue: "Xuất bán", CustomerReturn: "Khách trả hàng",
   ManualAdjustment: "Điều chỉnh tay", StocktakeAdjustment: "Điều chỉnh kiểm kê",
-  OpeningBalance: "Tồn đầu kỳ",
+  OpeningBalance: "Tồn đầu kỳ", OrderCancel: "Hoàn kho do hủy đơn",
 };
 
 const GlassCard   = ({ children, style:s={}, gradient }) => (
@@ -396,7 +396,7 @@ const StatusBadge = ({ status }) => {
     Approved: { bg:"#DCFCE7", color:"#166534", border:"1px solid #BBF7D0" },
     In_Progress: { bg:"#DBEAFE", color:"#1D4ED8", border:"1px solid #BFDBFE" },
     Completed:{ bg:"#DCFCE7", color:"#14532D", border:"1px solid #86EFAC" },
-    Submitted: { bg:"#FEF3C7", color:"#92400E", border:"1px solid #FDE68A" },
+    Submitted: { bg:"#8a7319", color:"#92400E", border:"1px solid #FDE68A" },
     Converted: { bg:"#DBEAFE", color:"#1D4ED8", border:"1px solid #BFDBFE" },
     Sent:      { bg:"#DBEAFE", color:"#1D4ED8", border:"1px solid #BFDBFE" },
     Partially_Received: { bg:"#FFEDD5", color:"#9A3412", border:"1px solid #FED7AA" },
@@ -1335,7 +1335,7 @@ const Dashboard = () => {
   const totalRevenue = T.Revenue !== undefined ? T.Revenue : totalBill;
   const pendingWorkflow = (T.PendingPR || 0) + (T.PendingCPR || 0) + (T.PendingReturns || 0) + (T.OpenPOs || 0);
 
-  const pieColors = ["#E0574C","#EFC03A","#F7D575","#F0A040","#B0524A"];
+  const pieColors = ["#a32b23","#EFC03A","#F7D575","#F0A040","#B0524A"];
   // Inventory VALUE per category comes from the API; never repeat product names
   const fallbackCatValue = {};
   inv.forEach(i => {

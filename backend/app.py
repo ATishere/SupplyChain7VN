@@ -1,8 +1,9 @@
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from flask import Flask, jsonify, request
+from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager, create_access_token, verify_jwt_in_request, get_jwt
 from flask_limiter import Limiter
@@ -12,10 +13,22 @@ import bcrypt
 import mysql.connector
 from mysql.connector import IntegrityError, errorcode
 from db import get_connection
+from core_utils import (
+    to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
+    validate_new_password,
+)
 from dotenv import load_dotenv
 load_dotenv()
 
 app = Flask(__name__)
+
+# Sau reverse proxy (Render...) request.remote_addr là IP của proxy. Nếu không
+# giải mã X-Forwarded-For thì rate limit theo IP sẽ gom MỌI người dùng vào một
+# bộ đếm. Đặt TRUST_PROXY_HOPS = số lớp proxy tin cậy (Render: 1). Mặc định 0
+# để tránh giả mạo X-Forwarded-For khi chạy trực tiếp.
+_proxy_hops = int(os.environ.get("TRUST_PROXY_HOPS", "0") or 0)
+if _proxy_hops > 0:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_proxy_hops, x_proto=_proxy_hops, x_host=_proxy_hops)
 
 # ══════════════════════════════════════════════════════
 #  JWT HARDENING (VULN-10 ADVANCED: Algorithm Confusion & Key Strength)
@@ -30,6 +43,12 @@ app.config["JWT_SECRET_KEY"] = _jwt_secret
 app.config["JWT_ALGORITHM"] = "HS256"
 # Explicitly whitelist decode algorithms to strictly reject alg='none' or algorithm confusion
 app.config["JWT_DECODE_ALGORITHMS"] = ["HS256"]
+# Thời hạn access token (mặc định 60 phút; thư viện mặc định 15 phút làm người dùng
+# bị văng giữa phiên vì chưa có refresh token). Trạng thái tài khoản được kiểm tra
+# lại ở DB trên mỗi request nên token dài hơn không làm chậm việc thu hồi quyền.
+app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(
+    minutes=int(os.environ.get("JWT_EXPIRES_MINUTES", "60") or 60)
+)
 
 jwt = JWTManager(app)
 
@@ -85,14 +104,57 @@ def init_blacklist_table():
 
 init_blacklist_table()
 
+AUDIT_LOG_DDL = """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        AuditID        BIGINT AUTO_INCREMENT PRIMARY KEY,
+        EventTime      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        Actor          VARCHAR(50)  DEFAULT NULL,
+        ActorRole      VARCHAR(20)  DEFAULT NULL,
+        OrganizationID VARCHAR(20)  DEFAULT NULL,
+        Action         VARCHAR(50)  NOT NULL,
+        EntityType     VARCHAR(40)  DEFAULT NULL,
+        EntityID       VARCHAR(40)  DEFAULT NULL,
+        FromStatus     VARCHAR(30)  DEFAULT NULL,
+        ToStatus       VARCHAR(30)  DEFAULT NULL,
+        Detail         VARCHAR(500) DEFAULT NULL,
+        IPAddress      VARCHAR(45)  DEFAULT NULL,
+        Success        TINYINT(1)   NOT NULL DEFAULT 1,
+        KEY idx_audit_entity (EntityType, EntityID),
+        KEY idx_audit_actor (Actor, EventTime),
+        KEY idx_audit_time (EventTime)
+    )
+"""
+
+
+def init_security_schema():
+    """Tạo audit_log và cột user.PasswordChangedAt nếu chưa có (idempotent)."""
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(AUDIT_LOG_DDL)
+        try:
+            cursor.execute("ALTER TABLE user ADD COLUMN PasswordChangedAt DATETIME NULL")
+        except mysql.connector.Error as e:
+            if e.errno != errorcode.ER_DUP_FIELDNAME:   # 1060: cột đã tồn tại
+                raise
+        conn.commit()
+        cursor.close()
+        conn.close()
+    except Exception as e:
+        app.logger.warning("Could not init security schema (audit_log/PasswordChangedAt): %s", str(e))
+
+init_security_schema()
+
 # ══════════════════════════════════════════════════════
 #  RATE LIMITING & CORS
 # ══════════════════════════════════════════════════════
+# RATELIMIT_STORAGE_URI: dùng Redis khi chạy nhiều worker (vd redis://host:6379).
+# Mặc định memory:// chỉ chính xác với 1 worker.
 limiter = Limiter(
     get_remote_address,
     app=app,
     default_limits=[],
-    storage_uri="memory://"
+    storage_uri=os.environ.get("RATELIMIT_STORAGE_URI", "memory://")
 )
 
 # Enforce strict CORS whitelist: never allow wildcard '*'
@@ -118,6 +180,19 @@ def handle_mysql_error(e):
     # Never leak table names, query fragments or column names to client
     return jsonify({'error': 'Database operation failed', 'code': 500}), 500
 
+@app.errorhandler(IntegrityError)
+def handle_integrity_error(e):
+    """Xóa/sửa bản ghi đang được chứng từ khác tham chiếu => 409 rõ ràng, không phải 500."""
+    app.logger.warning("Integrity error intercepted: errno=%s", getattr(e, 'errno', None))
+    if getattr(e, 'errno', None) in (errorcode.ER_ROW_IS_REFERENCED, errorcode.ER_ROW_IS_REFERENCED_2):
+        return jsonify({
+            'error': 'Bản ghi đang được chứng từ khác sử dụng nên không thể xóa. Hãy ngừng sử dụng thay vì xóa.',
+            'code': 409,
+        }), 409
+    if getattr(e, 'errno', None) == errorcode.ER_DUP_ENTRY:
+        return jsonify({'error': 'Dữ liệu bị trùng khóa. Vui lòng kiểm tra lại.', 'code': 409}), 409
+    return jsonify({'error': 'Dữ liệu không hợp lệ hoặc vi phạm ràng buộc.', 'code': 400}), 400
+
 @app.errorhandler(HTTPException)
 def handle_http_error(e):
     return jsonify({'error': e.description, 'code': e.code}), e.code
@@ -139,7 +214,86 @@ def handle_unexpected_error(e):
 #  except the two login endpoints below
 # ══════════════════════════════════════════════════════
 
-PUBLIC_PATHS = {"/api/auth/login", "/api/auth/customer-login"}
+PUBLIC_PATHS = {"/api/auth/login", "/api/auth/customer-login", "/api/health"}
+
+
+def _jwt_iat_naive_utc(claims):
+    """iat của JWT dưới dạng datetime UTC không múi giờ (so với cột DATETIME UTC)."""
+    iat = claims.get("iat")
+    if iat is None:
+        return None
+    return datetime.fromtimestamp(int(iat), timezone.utc).replace(tzinfo=None)
+
+
+def check_account_session(claims):
+    """Đối chiếu token với DB trên MỖI request (fail-closed).
+
+    Token là bản chụp lúc đăng nhập; không kiểm tra lại thì khóa tài khoản, khóa tổ
+    chức, đổi vai trò hay đổi mật khẩu đều không có hiệu lực tới khi token hết hạn.
+    Trả về (response, status) nếu phải chặn, ngược lại None.
+    """
+    username = claims.get("sub")
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT u.Role, u.Status, u.OrganizationID, u.CustomerID, u.PasswordChangedAt,
+                   o.Status AS OrgStatus
+            FROM user u
+            LEFT JOIN organizations o ON o.OrganizationID = u.OrganizationID
+            WHERE u.Username=%s
+        """, (username,))
+        row = cursor.fetchone()
+        cursor.close()
+    except Exception as e:
+        app.logger.warning("Account session check failed (fail-closed): %s", str(e))
+        return jsonify({"error": "Không xác minh được phiên đăng nhập", "code": 401}), 401
+    finally:
+        if conn:
+            conn.close()
+
+    def deny(msg, code=401):
+        return jsonify({"error": msg, "code": code}), code
+
+    if not row:
+        return deny("Unauthorized: Tài khoản không tồn tại")
+    if (row.get("Status") or "Active") != "Active":
+        return deny("Tài khoản đã bị vô hiệu hóa")
+    token_role = claims.get("role")
+    if row.get("Role") != token_role:
+        return deny("Phiên đăng nhập đã lỗi thời (vai trò thay đổi). Vui lòng đăng nhập lại")
+    if token_role in ORG_ROLES:
+        if not row.get("OrganizationID") or row.get("OrganizationID") != claims.get("organization_id"):
+            return deny("Phiên đăng nhập đã lỗi thời (tổ chức thay đổi). Vui lòng đăng nhập lại")
+        if (row.get("OrgStatus") or "Active") != "Active":
+            return deny("Tổ chức đã ngừng hoạt động", 403)
+    if token_role == "customer" and row.get("CustomerID") != claims.get("customer_id"):
+        return deny("Phiên đăng nhập đã lỗi thời. Vui lòng đăng nhập lại")
+    changed = row.get("PasswordChangedAt")
+    iat = _jwt_iat_naive_utc(claims)
+    if changed and iat is not None and iat < changed:
+        return deny("Mật khẩu đã được thay đổi. Vui lòng đăng nhập lại")
+    return None
+
+
+@app.route('/api/health', methods=['GET'])
+def health():
+    """Điểm kiểm tra sống cho uptime monitor / keep-alive. ?deep=1 kiểm tra cả DB.
+    Không lộ thông tin nội bộ."""
+    if request.args.get('deep') == '1':
+        try:
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+            cursor.close()
+            conn.close()
+        except Exception as e:
+            app.logger.error("Health check DB failure: %s", str(e))
+            return jsonify({'status': 'degraded'}), 503
+    return jsonify({'status': 'ok'})
+
 
 @app.before_request
 def require_jwt():
@@ -155,7 +309,7 @@ def require_jwt():
     except Exception as e:
         app.logger.warning("JWT verification failed (fail-closed): %s", str(e))
         return jsonify({"error": "Unauthorized: Token thiếu, hết hạn hoặc không hợp lệ", "code": 401}), 401
-    return None
+    return check_account_session(get_jwt())
 
 def admin_required():
     """Fail-closed admin authorization check (OWASP A10:2025).
@@ -194,6 +348,55 @@ def role_required(*roles):
 def current_identity():
     """Username (JWT subject) truncated to the audit column width."""
     return str(get_jwt().get('sub') or 'system').strip()[:50]
+
+
+def _audit_actor(actor=None, role=None, org=None):
+    """Lấy người thực hiện từ JWT hiện tại, nếu có (endpoint login không có JWT)."""
+    if actor is None:
+        try:
+            claims = get_jwt()
+            actor = claims.get('sub')
+            role = role or claims.get('role')
+            org = org or claims.get('organization_id')
+        except Exception:
+            pass
+    return (str(actor)[:50] if actor else None), role, org
+
+
+def audit(cursor, action, entity_type=None, entity_id=None, from_status=None,
+          to_status=None, detail=None, success=True, actor=None, role=None, org=None):
+    """Ghi một sự kiện nghiệp vụ vào audit_log bằng CÙNG cursor/transaction với thao tác
+    chính, nên commit/rollback đi cùng nhau. Lỗi ghi audit không được làm hỏng
+    nghiệp vụ (câu lệnh lỗi trong MySQL chỉ rollback ở mức statement)."""
+    actor, role, org = _audit_actor(actor, role, org)
+    try:
+        cursor.execute("""
+            INSERT INTO audit_log (Actor, ActorRole, OrganizationID, Action, EntityType, EntityID,
+                                   FromStatus, ToStatus, Detail, IPAddress, Success)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (actor, role, org, action, entity_type, entity_id, from_status, to_status,
+              (str(detail)[:500] if detail else None), (request.remote_addr or None), 1 if success else 0))
+    except Exception as e:
+        app.logger.error("Audit write failed for %s %s/%s: %s", action, entity_type, entity_id, e)
+
+
+def audit_standalone(action, **kwargs):
+    """Ghi audit bằng kết nối riêng (dùng cho login/logout hoặc sau khi đã rollback)."""
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        audit(cursor, action, **kwargs)
+        conn.commit()
+        cursor.close()
+    except Exception as e:
+        app.logger.error("Standalone audit failed for %s: %s", action, e)
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def json_safe(value):
@@ -367,8 +570,6 @@ INVENTORY_ALLOWED_UPDATE = {'QuantityAvailable', 'ProductID', 'WarehouseID', 'In
 CUSTOMER_ALLOWED_UPDATE  = {'CustomerName', 'ContactNumber', 'Address', 'TaxCode', 'CustomerType', 'CustomerID'}
 ORDER_ALLOWED_UPDATE     = {'OrderDate', 'Bill', 'CustomerID', 'ProductID', 'Quantity', 'InvoiceNumber', 'VatRate', 'VatAmount', 'PaymentMethod', 'OrderID'}
 ORDER_ALLOWED_CREATE     = {'OrderID', 'OrderDate', 'Bill', 'CustomerID', 'ProductID', 'Quantity', 'InvoiceNumber', 'VatRate', 'VatAmount', 'PaymentMethod', 'Status'}
-PR_ALLOWED_CREATE        = {'ProductID', 'Quantity', 'RequestedBy'}
-PO_ALLOWED_CREATE        = {'PRID', 'SupplierID', 'ProductID', 'Quantity', 'UnitPrice', 'OrderDate'}
 RETURN_ALLOWED_CREATE    = {'OriginalOrderID', 'Quantity', 'Reason'}
 ADJUST_REASONS           = {'Kiểm kê', 'Hàng hỏng', 'Nhập thêm', 'Xuất kho'}
 
@@ -398,19 +599,31 @@ def auth_login():
         password_valid = bcrypt.checkpw(password.encode('utf-8'), target_hash)
 
         if not u or not password_valid:
+            audit_standalone('LOGIN_FAILED', entity_type='user', entity_id=username[:40],
+                             detail='Sai tên đăng nhập hoặc mật khẩu', success=False, actor=username)
             return jsonify({'error': 'Sai tên đăng nhập hoặc mật khẩu', 'code': 401}), 401
         if (u.get('Status') or 'Active') != 'Active':
+            audit_standalone('LOGIN_BLOCKED', entity_type='user', entity_id=username[:40],
+                             detail='Tài khoản bị vô hiệu hóa', success=False, actor=username, role=u.get('Role'))
             return jsonify({'error': 'Tài khoản đã bị vô hiệu hóa', 'code': 403}), 403
 
         org = None
         if u.get('OrganizationID'):
             cursor = conn.cursor(dictionary=True)
             cursor.execute(
-                "SELECT OrganizationID, OrganizationCode, OrganizationName FROM organizations WHERE OrganizationID=%s",
+                "SELECT OrganizationID, OrganizationCode, OrganizationName, Status FROM organizations WHERE OrganizationID=%s",
                 (u['OrganizationID'],),
             )
             org = cursor.fetchone()
             cursor.close()
+            if not org or (org.get('Status') or 'Active') != 'Active':
+                audit_standalone('LOGIN_BLOCKED', entity_type='user', entity_id=username[:40],
+                                 detail='Tổ chức ngừng hoạt động', success=False, actor=username,
+                                 role=u.get('Role'), org=u.get('OrganizationID'))
+                return jsonify({'error': 'Tổ chức của bạn đã ngừng hoạt động', 'code': 403}), 403
+            org.pop('Status', None)
+        audit_standalone('LOGIN_OK', entity_type='user', entity_id=username[:40], actor=username,
+                         role=u.get('Role'), org=u.get('OrganizationID'))
 
         token = create_access_token(
             identity=u['Username'],
@@ -478,10 +691,21 @@ def auth_customer_login():
 
         if not u or not password_valid:
             cursor.close()
+            audit_standalone('LOGIN_FAILED', entity_type='customer', entity_id=customer_id[:40],
+                             detail='Sai mã khách hàng hoặc mật khẩu (cổng khách lẻ)', success=False,
+                             actor=customer_id)
             return jsonify({'error': 'Mã khách hàng hoặc mật khẩu không đúng', 'code': 401}), 401
+        if (u.get('Status') or 'Active') != 'Active':
+            cursor.close()
+            audit_standalone('LOGIN_BLOCKED', entity_type='customer', entity_id=customer_id[:40],
+                             detail='Tài khoản bị vô hiệu hóa (cổng khách lẻ)', success=False,
+                             actor=u.get('Username'), role='customer')
+            return jsonify({'error': 'Tài khoản đã bị vô hiệu hóa', 'code': 403}), 403
         cursor.execute("SELECT * FROM customer WHERE CustomerID=%s", (u['CustomerID'],))
         cust = cursor.fetchone()
         cursor.close()
+        audit_standalone('LOGIN_OK', entity_type='customer', entity_id=customer_id[:40],
+                         actor=u.get('Username'), role='customer')
         token = create_access_token(
             identity=u['Username'],
             additional_claims={'role': 'customer', 'customer_id': u['CustomerID']}
@@ -503,6 +727,7 @@ def auth_logout():
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("INSERT IGNORE INTO token_blacklist (jti) VALUES (%s)", (jti,))
+        audit(cursor, 'LOGOUT', entity_type='user', entity_id=str(jwt_data.get('sub'))[:40])
         conn.commit()
         cursor.close()
         conn.close()
@@ -510,6 +735,88 @@ def auth_logout():
     except Exception as e:
         app.logger.error("Logout exception: %s", str(e))
         return jsonify({'error': 'Lỗi xử lý đăng xuất', 'code': 500}), 500
+
+
+@app.route('/api/auth/change-password', methods=['POST'])
+@limiter.limit("5 per minute")
+def auth_change_password():
+    """Tự đổi mật khẩu. Thu hồi token hiện tại và mọi token cấp TRƯỚC thời điểm đổi
+    (so iat với user.PasswordChangedAt), buộc đăng nhập lại."""
+    claims = get_jwt()
+    username = claims.get('sub')
+    d = request.get_json(silent=True) or {}
+    clean, err_msg = extract_whitelisted_fields(d, {'current_password', 'new_password'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+    current_password = clean.get('current_password') or ''
+    new_password = clean.get('new_password') or ''
+    if not current_password or not new_password:
+        return jsonify({'error': 'Thiếu mật khẩu hiện tại hoặc mật khẩu mới', 'code': 400}), 400
+    policy_err = validate_new_password(new_password, username=username, old_password=current_password)
+    if policy_err:
+        return jsonify({'error': policy_err, 'code': 400}), 400
+
+    conn = get_connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute("SELECT PasswordHash FROM user WHERE Username=%s FOR UPDATE", (username,))
+        u = cursor.fetchone()
+        target_hash = u['PasswordHash'].encode('utf-8') if (u and u.get('PasswordHash')) else DUMMY_BCRYPT_HASH.encode('utf-8')
+        if not bcrypt.checkpw(current_password.encode('utf-8'), target_hash) or not u:
+            conn.rollback()
+            audit_standalone('PASSWORD_CHANGE_FAILED', entity_type='user', entity_id=str(username)[:40],
+                             detail='Sai mật khẩu hiện tại', success=False)
+            return jsonify({'error': 'Mật khẩu hiện tại không đúng', 'code': 403}), 403
+        new_hash = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8')
+        cursor.execute(
+            "UPDATE user SET PasswordHash=%s, PasswordChangedAt=UTC_TIMESTAMP() WHERE Username=%s",
+            (new_hash, username),
+        )
+        jti = claims.get('jti')
+        if jti:
+            _BLACKLISTED_JTIS.add(jti)
+            cursor.execute("INSERT IGNORE INTO token_blacklist (jti) VALUES (%s)", (jti,))
+        audit(cursor, 'PASSWORD_CHANGED', entity_type='user', entity_id=str(username)[:40])
+        conn.commit()
+        return jsonify({'message': 'Đã đổi mật khẩu. Vui lòng đăng nhập lại.'})
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+@app.route('/api/audit-logs', methods=['GET'])
+@limiter.limit("30 per minute")
+def get_audit_logs():
+    """Tra cứu nhật ký (chỉ admin). Lọc: entity_type, entity_id, actor, action, limit<=500."""
+    err = admin_required()
+    if err: return err
+    where, params = [], []
+    for arg, col in (('entity_type', 'EntityType'), ('entity_id', 'EntityID'),
+                     ('actor', 'Actor'), ('action', 'Action')):
+        value = (request.args.get(arg) or '').strip()
+        if value:
+            where.append(f"{col}=%s")
+            params.append(value[:50])
+    try:
+        limit = max(1, min(int(request.args.get('limit', 100)), 500))
+    except ValueError:
+        limit = 100
+    sql = "SELECT * FROM audit_log"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY AuditID DESC LIMIT %s"
+    params.append(limit)
+    conn = get_connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute(sql, tuple(params))
+        return jsonify(json_safe(cursor.fetchall()))
+    finally:
+        cursor.close()
+        conn.close()
 
 # ══════════════════════════════════════════════════════
 #  ORGANIZATIONS & MEMBERS (B2B)
@@ -732,8 +1039,9 @@ def add_org_member():
         return jsonify({'error': 'Thiếu Username, Password hoặc FullName', 'code': 400}), 400
     if not re.fullmatch(r'[A-Za-z0-9._-]{3,50}', username):
         return jsonify({'error': 'Username chỉ gồm chữ, số, ., _, - (3-50 ký tự)', 'code': 400}), 400
-    if len(password) < 8:
-        return jsonify({'error': 'Mật khẩu phải có ít nhất 8 ký tự', 'code': 400}), 400
+    policy_err = validate_new_password(password, username=username)
+    if policy_err:
+        return jsonify({'error': policy_err, 'code': 400}), 400
 
     conn = get_connection()
     cursor = conn.cursor(dictionary=True)
@@ -750,6 +1058,8 @@ def add_org_member():
             INSERT INTO user (Username, PasswordHash, Role, OrganizationID, FullName, Position, Email, Status)
             VALUES (%s, %s, 'org_staff', %s, %s, %s, %s, 'Active')
         """, (username, password_hash, org_id, full_name, clean.get('Position'), clean.get('Email')))
+        audit(cursor, 'ORG_MEMBER_ADDED', entity_type='user', entity_id=username[:40],
+              to_status='Active', detail='Role=org_staff')
         conn.commit()
         return jsonify({'message': 'Đã thêm thành viên', 'Username': username, 'Role': 'org_staff'}), 201
     except Exception:
@@ -786,24 +1096,44 @@ def update_org_member(username):
     cursor = conn.cursor(dictionary=True)
     try:
         cursor.execute("""
-            SELECT UserID FROM user WHERE Username=%s AND OrganizationID=%s FOR UPDATE
+            SELECT UserID, Role FROM user WHERE Username=%s AND OrganizationID=%s FOR UPDATE
         """, (username, org_id))
-        if not cursor.fetchone():
+        target = cursor.fetchone()
+        if not target:
             conn.rollback()
             return jsonify({'error': 'Không tìm thấy thành viên trong tổ chức', 'code': 404}), 404
+        # org_manager chỉ được quản trị org_staff. Không được đổi mật khẩu/khóa một
+        # manager khác (chiếm quyền đồng cấp). Với chính mình: chỉ sửa hồ sơ.
+        is_self = username == claims.get('sub')
+        if target['Role'] != 'org_staff' and not is_self:
+            conn.rollback()
+            return jsonify({'error': 'Forbidden: Chỉ được quản lý tài khoản nhân viên (org_staff)', 'code': 403}), 403
+        if is_self and ('Status' in clean or 'Password' in clean):
+            conn.rollback()
+            return jsonify({'error': 'Dùng chức năng đổi mật khẩu riêng; không thể tự đổi trạng thái', 'code': 403}), 403
         sets, params = [], []
         for field in ('FullName', 'Position', 'Email', 'Status'):
             if field in clean:
                 sets.append(f"{field}=%s")
                 params.append(clean[field])
         if clean.get('Password'):
-            if len(str(clean['Password'])) < 8:
+            policy_err = validate_new_password(str(clean['Password']), username=username)
+            if policy_err:
                 conn.rollback()
-                return jsonify({'error': 'Mật khẩu phải có ít nhất 8 ký tự', 'code': 400}), 400
+                return jsonify({'error': policy_err, 'code': 400}), 400
             sets.append("PasswordHash=%s")
             params.append(bcrypt.hashpw(str(clean['Password']).encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8'))
+            sets.append("PasswordChangedAt=UTC_TIMESTAMP()")
+        if not sets:
+            conn.rollback()
+            return jsonify({'error': 'Không có trường hợp lệ để cập nhật', 'code': 400}), 400
         params.extend([username, org_id])
         cursor.execute(f"UPDATE user SET {', '.join(sets)} WHERE Username=%s AND OrganizationID=%s", tuple(params))
+        changed_fields = [f for f in ('FullName', 'Position', 'Email', 'Status') if f in clean]
+        if clean.get('Password'):
+            changed_fields.append('Password')
+        audit(cursor, 'ORG_MEMBER_UPDATED', entity_type='user', entity_id=username[:40],
+              to_status=clean.get('Status'), detail='Fields: ' + ', '.join(changed_fields))
         conn.commit()
         return jsonify({'message': 'Đã cập nhật thành viên'})
     except Exception:
@@ -1071,6 +1401,9 @@ def update_customer_purchase_request_status(cprid):
             """, (reject_reason, cprid))
         else:
             cursor.execute("UPDATE customer_purchase_requests SET Status='Cancelled' WHERE CPRID=%s", (cprid,))
+        audit(cursor, 'CPR_STATUS_CHANGED', entity_type='cpr', entity_id=cprid,
+              from_status=cpr['Status'], to_status=new_status,
+              detail=reject_reason if new_status == 'Rejected' else None)
         conn.commit()
         return jsonify({'message': f'Đã cập nhật yêu cầu mua sang {new_status}', 'CPRID': cprid})
     except Exception:
@@ -1115,10 +1448,9 @@ def convert_customer_purchase_request(cprid):
         for item in items:
             order_id = next_order_id(cursor)
             quantity = int(item['Quantity'])
-            unit_price = float(item['UnitPrice'] or 0)
-            bill = round(unit_price * quantity, 2)
-            vat_rate = 10
-            vat_amount = round(bill * vat_rate / 100, 2)
+            bill = calc_line_bill(item['UnitPrice'] or 0, quantity)
+            vat_rate = Decimal(10)   # TODO: lấy từ danh mục/cấu hình thuế khi có (hiện cố định 10%)
+            vat_amount = calc_vat(bill, vat_rate)
             cursor.execute("""
                 INSERT INTO orders
                     (OrderID, OrderDate, Bill, CustomerID, ProductID, Quantity, Status,
@@ -1133,6 +1465,8 @@ def convert_customer_purchase_request(cprid):
         cursor.execute("""
             UPDATE customer_purchase_requests SET Status='Converted', ConvertedAt=NOW() WHERE CPRID=%s
         """, (cprid,))
+        audit(cursor, 'CPR_CONVERTED', entity_type='cpr', entity_id=cprid,
+              from_status='Approved', to_status='Converted', detail='Orders=' + ','.join(order_ids))
         conn.commit()
         return jsonify({
             'message': 'Đã chuyển yêu cầu mua thành đơn bán',
@@ -1539,6 +1873,8 @@ def adjust_inventory():
             'ManualAdjustment', new_quantity - old_quantity, old_quantity,
             new_quantity, 'Adjustment', adjustment_id, reason, current_identity(),
         )
+        audit(cursor, 'INVENTORY_ADJUSTED', entity_type='inventory', entity_id=str(inventory_id),
+              detail=f'{old_quantity}->{new_quantity} Reason={reason}')
         conn.commit()
         return jsonify({
             'message': 'Điều chỉnh tồn kho thành công',
@@ -1769,20 +2105,17 @@ def add_order():
         order_status = 'Pending'
         invoice_number = clean.get('InvoiceNumber')
         try:
-            vat_rate = float(clean.get('VatRate') if clean.get('VatRate') is not None else 10)
-        except (TypeError, ValueError):
-            return jsonify({'error': 'VatRate không hợp lệ', 'code': 400}), 400
-        if vat_rate < 0 or vat_rate > 100:
-            return jsonify({'error': 'VatRate phải trong khoảng 0-100', 'code': 400}), 400
+            vat_rate = parse_vat_rate(clean.get('VatRate'), default=10)
+        except ValueError as ve:
+            return jsonify({'error': str(ve), 'code': 400}), 400
         order_organization_id = None
     elif role in ORG_ROLES:
-        if not org_id:
-            return jsonify({'error': 'Tài khoản chưa thuộc tổ chức nào', 'code': 403}), 403
-        customer_id = None  # resolved from OrganizationID inside transaction
-        order_status = 'Pending'
-        invoice_number = None
-        vat_rate = 10
-        order_organization_id = org_id
+        # Thiết kế B2B (B2B_UPGRADE_PLAN §3.2): tổ chức chỉ ĐỀ XUẤT qua Customer Purchase
+        # Request để manager/admin duyệt; không được tạo thẳng đơn bán (bỏ qua bước duyệt).
+        return jsonify({
+            'error': 'Forbidden: Tài khoản tổ chức gửi yêu cầu mua (customer-purchase-requests) để được duyệt, không tạo đơn trực tiếp',
+            'code': 403,
+        }), 403
     else:
         if not cid:
             return jsonify({'error': 'Forbidden: Yêu cầu đăng nhập tài khoản khách hàng', 'code': 403}), 403
@@ -1790,7 +2123,7 @@ def add_order():
         # Khách hàng không được tự đặt Status/Invoice/VAT — server ép giá trị an toàn
         order_status = 'Pending'
         invoice_number = None
-        vat_rate = 10
+        vat_rate = Decimal(10)
         order_organization_id = None
 
     try:
@@ -1804,37 +2137,32 @@ def add_order():
     cursor = conn.cursor(dictionary=True)
     order_id = None
     try:
-        if role in ORG_ROLES:
-            customer_id = find_org_customer_id(cursor, order_organization_id)
-            if not customer_id:
-                return jsonify({'error': 'Tổ chức chưa liên kết hồ sơ khách hàng', 'code': 409}), 409
-        else:
-            cursor.execute("SELECT OrganizationID FROM customer WHERE CustomerID=%s", (customer_id,))
-            customer_row = cursor.fetchone()
-            if not customer_row:
-                cursor.close(); conn.close()
-                return jsonify({'error': 'Không tìm thấy khách hàng', 'code': 404}), 404
-            order_organization_id = customer_row.get('OrganizationID')
+        cursor.execute("SELECT OrganizationID FROM customer WHERE CustomerID=%s", (customer_id,))
+        customer_row = cursor.fetchone()
+        if not customer_row:
+            return jsonify({'error': 'Không tìm thấy khách hàng', 'code': 404}), 404
+        order_organization_id = customer_row.get('OrganizationID')
 
         cursor.execute("SELECT UnitPrice FROM product WHERE ProductID=%s", (clean['ProductID'],))
         prod = cursor.fetchone()
         if not prod:
             return jsonify({'error': 'Sản phẩm không tồn tại', 'code': 400}), 400
 
-        # Calculate or validate bill securely
+        # Tiền dùng Decimal (không float). Customer không được can thiệp Bill —
+        # server tính từ giá danh mục. Admin được nhập Bill thủ công (thương lượng).
         if role != "admin":
-            # Customer/org cannot tamper with Bill — calculated server-side from catalog price
-            bill = round(float(prod['UnitPrice']) * qty, 2)
+            bill = calc_line_bill(prod['UnitPrice'], qty)
         else:
             try:
-                bill = float(clean.get('Bill') if clean.get('Bill') is not None else float(prod['UnitPrice']) * qty)
-            except (TypeError, ValueError):
-                return jsonify({'error': 'Bill không hợp lệ', 'code': 400}), 400
+                bill = to_money(clean['Bill'], 'Bill') if clean.get('Bill') is not None \
+                    else calc_line_bill(prod['UnitPrice'], qty)
+            except ValueError as ve:
+                return jsonify({'error': str(ve), 'code': 400}), 400
             if bill < 0:
                 return jsonify({'error': 'Bill không được âm', 'code': 400}), 400
 
         # VatAmount luôn được tính ở server, không tin giá trị từ client
-        vat_amount = round(bill * vat_rate / 100, 2)
+        vat_amount = calc_vat(bill, vat_rate)
 
         # OrderID do server sinh; customer không bao giờ kiểm soát khóa chính.
         # Admin có thể truyền OrderID thủ công (form quản trị), ngược lại sinh tự động.
@@ -1860,6 +2188,8 @@ def add_order():
                     (int(match.group(1)) + 1,),
                 )
 
+        audit(cursor, 'ORDER_CREATED', entity_type='order', entity_id=order_id, to_status=order_status,
+              detail=f'Customer={customer_id} Product={clean["ProductID"]} Qty={qty} Bill={bill}')
         conn.commit()
         return jsonify({'message': 'Order added', 'OrderID': order_id}), 201
 
@@ -1868,11 +2198,6 @@ def add_order():
         app.logger.warning(
             "ORDER CONFLICT | OrderID=%s | CustomerID=%s | ProductID=%s | Quantity=%s | Role=%s | errno=%s | %s",
             order_id, customer_id, clean.get('ProductID'), qty, role, e.errno, e.msg,
-        )
-        print(
-            f"[ORDER INTEGRITY ERROR] OrderID={order_id} CustomerID={customer_id} "
-            f"ProductID={clean.get('ProductID')} Quantity={qty} Role={role} -> {e.errno}: {e.msg}",
-            flush=True
         )
         if e.errno == errorcode.ER_DUP_ENTRY:
             return jsonify({
@@ -1892,11 +2217,6 @@ def add_order():
             "ORDER DB ERROR | OrderID=%s | CustomerID=%s | ProductID=%s | Quantity=%s | Role=%s | %s: %s",
             order_id, customer_id, clean.get('ProductID'), qty, role, type(e).__name__, e,
             exc_info=True
-        )
-        print(
-            f"[ORDER DB ERROR] OrderID={order_id} CustomerID={customer_id} "
-            f"ProductID={clean.get('ProductID')} Quantity={qty} Role={role} -> {type(e).__name__}: {e}",
-            flush=True
         )
         return jsonify({'error': 'Lỗi hệ thống. Vui lòng thử lại.', 'code': 500}), 500
 
@@ -1965,22 +2285,33 @@ def update_order(oid):
         return jsonify({'error': 'Sản phẩm không tồn tại', 'code': 400}), 400
 
     try:
-        bill = float(clean.get('Bill') if clean.get('Bill') is not None else float(prod['UnitPrice']) * qty)
-    except (TypeError, ValueError):
+        bill = to_money(clean['Bill'], 'Bill') if clean.get('Bill') is not None \
+            else calc_line_bill(prod['UnitPrice'], qty)
+        vat_rate = parse_vat_rate(clean.get('VatRate'), default=10)
+    except ValueError as ve:
         cursor.close(); conn.close()
-        return jsonify({'error': 'Bill không hợp lệ', 'code': 400}), 400
+        return jsonify({'error': str(ve), 'code': 400}), 400
     if bill < 0:
         cursor.close(); conn.close()
         return jsonify({'error': 'Bill không được âm', 'code': 400}), 400
 
-    vat_rate = clean.get('VatRate', 10)
-    vat_amount = clean.get('VatAmount', round(bill * vat_rate / 100))
+    # VatAmount luôn do server tính từ Bill và VatRate (không nhận từ client như trước)
+    vat_amount = calc_vat(bill, vat_rate)
 
-    cursor.execute("""
-        UPDATE orders SET OrderDate=%s, Bill=%s, CustomerID=%s, ProductID=%s, Quantity=%s, Status='Pending', InvoiceNumber=%s, VatRate=%s, VatAmount=%s, PaymentMethod=%s
-        WHERE OrderID=%s
-    """, (clean['OrderDate'], bill, clean['CustomerID'], clean['ProductID'], qty, clean.get('InvoiceNumber'), vat_rate, vat_amount, clean.get('PaymentMethod', 'Tiền mặt'), oid))
-    conn.commit(); cursor.close(); conn.close()
+    try:
+        cursor.execute("""
+            UPDATE orders SET OrderDate=%s, Bill=%s, CustomerID=%s, ProductID=%s, Quantity=%s, Status='Pending', InvoiceNumber=%s, VatRate=%s, VatAmount=%s, PaymentMethod=%s
+            WHERE OrderID=%s
+        """, (clean['OrderDate'], bill, clean['CustomerID'], clean['ProductID'], qty, clean.get('InvoiceNumber'), vat_rate, vat_amount, clean.get('PaymentMethod', 'Tiền mặt'), oid))
+        audit(cursor, 'ORDER_UPDATED', entity_type='order', entity_id=oid,
+              from_status=current_status, to_status='Pending',
+              detail=f'Customer={clean["CustomerID"]} Product={clean["ProductID"]} Qty={qty} Bill={bill}')
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close(); conn.close()
     return jsonify({'message': 'Order updated'})
 
 @app.route('/api/orders/<oid>', methods=['DELETE'])
@@ -2059,10 +2390,12 @@ def update_order_status(oid):
             conn.commit()
             return jsonify({'message': f'Đơn hàng đã ở trạng thái {new_status}'})
 
+        # Hủy đơn đã duyệt (Accepted/Processing) phải hoàn kho => chỉ admin được làm.
+        # Khách/tổ chức chỉ tự hủy khi đơn còn Pending (chưa trừ kho).
         allowed_transitions = {
             'Pending': {'Accepted', 'Rejected', 'Cancelled'},
-            'Accepted': {'Processing', 'Completed'},
-            'Processing': {'Completed'},
+            'Accepted': {'Processing', 'Completed', 'Cancelled'},
+            'Processing': {'Completed', 'Cancelled'},
             'Rejected': set(),
             'Cancelled': set(),
             'Completed': set(),
@@ -2073,6 +2406,39 @@ def update_order_status(oid):
                 'error': f'Không thể chuyển đơn từ {order["Status"]} sang {new_status}',
                 'code': 409,
             }), 409
+        if new_status == 'Cancelled' and order['Status'] != 'Pending' and role != 'admin':
+            conn.rollback()
+            return jsonify({
+                'error': 'Forbidden: Đơn đã được duyệt, chỉ quản trị viên được hủy (kèm hoàn kho)',
+                'code': 403,
+            }), 403
+
+        # Hủy đơn đã trừ kho: hoàn đúng số lượng đã xuất, về đúng kho đã xuất (theo sổ cái).
+        if new_status == 'Cancelled' and order['Status'] in ('Accepted', 'Processing'):
+            cursor.execute("""
+                SELECT 1 FROM return_orders
+                WHERE OriginalOrderID=%s AND Status IN ('Pending','Approved','Received') LIMIT 1
+            """, (oid,))
+            if cursor.fetchone():
+                conn.rollback()
+                return jsonify({
+                    'error': 'Đơn đã có yêu cầu trả hàng đang xử lý/đã nhận; không thể hủy đơn. Hãy xử lý trả hàng trước.',
+                    'code': 409,
+                }), 409
+            cursor.execute("""
+                SELECT WarehouseID, ProductID, -SUM(QuantityChange) AS Qty
+                FROM inventory_transactions
+                WHERE TransactionType='SalesIssue' AND ReferenceType='Order' AND ReferenceID=%s
+                GROUP BY WarehouseID, ProductID
+                HAVING -SUM(QuantityChange) > 0
+            """, (oid,))
+            issued = cursor.fetchall()
+            performed_by = current_identity()
+            for line in issued:
+                stock_in(
+                    cursor, line['ProductID'], line['WarehouseID'], int(line['Qty']),
+                    'OrderCancel', 'Order', oid, f'Hoàn kho do hủy đơn {oid}', performed_by,
+                )
 
         # Chuyển sang Accepted: trừ đúng Quantity đơn vị tồn kho với Row-Level Locking (SELECT ... FOR UPDATE)
         if new_status == 'Accepted':
@@ -2113,6 +2479,8 @@ def update_order_status(oid):
                 return jsonify({'error': 'Sản phẩm đã hết hàng', 'code': 409}), 409
 
         cursor.execute("UPDATE orders SET Status=%s WHERE OrderID=%s", (new_status, oid))
+        audit(cursor, 'ORDER_STATUS_CHANGED', entity_type='order', entity_id=oid,
+              from_status=order['Status'], to_status=new_status)
         conn.commit()
         return jsonify({'message': 'Order status updated', 'OrderID': oid, 'Status': new_status})
     except Exception as e:
@@ -2666,6 +3034,10 @@ def create_goods_receipt(poid):
         totals = cursor.fetchone()
         new_status = 'Received' if int(totals['ReceivedQty']) >= int(totals['TotalQty']) else 'Partially_Received'
         cursor.execute("UPDATE purchase_orders SET Status=%s WHERE POID=%s", (new_status, poid))
+        audit(cursor, 'GRN_POSTED', entity_type='po', entity_id=poid, from_status=po.get('Status'),
+              to_status=new_status,
+              detail=f'GRN={grnid} Warehouse={warehouse_id} Lines=' +
+                     ','.join(f"{l['ProductID']}x{l['QuantityReceived']}" for l in receive_lines))
         conn.commit()
         return jsonify({
             'message': 'Đã tạo phiếu nhận hàng',
@@ -2706,7 +3078,8 @@ def receive_purchase_order(poid):
         if po['Status'] == 'Received':
             conn.commit()
             return jsonify({'message': 'Đơn mua hàng đã được nhập kho trước đó', 'POID': poid})
-        if po['Status'] in ('Cancelled', 'Draft'):
+        # Whitelist (trước đây chỉ chặn Cancelled/Draft nên vẫn nhận được đơn Completed...)
+        if po['Status'] not in ('Ordered', 'Sent', 'Partially_Received'):
             conn.rollback()
             return jsonify({'error': f'Không thể nhận đơn mua ở trạng thái {po["Status"]}', 'code': 409}), 409
 
@@ -2716,10 +3089,10 @@ def receive_purchase_order(poid):
         """, (poid,))
         po_lines = cursor.fetchall()
         remaining = [
-            (line['ProductID'], int(line['Quantity']) - int(line['ReceivedQuantity'] or 0))
+            (line['LineNo'], line['ProductID'], int(line['Quantity']) - int(line['ReceivedQuantity'] or 0))
             for line in po_lines
         ]
-        remaining = [(pid, qty) for pid, qty in remaining if qty > 0]
+        remaining = [(ln, pid, qty) for ln, pid, qty in remaining if qty > 0]
         if not remaining:
             cursor.execute("UPDATE purchase_orders SET Status='Received' WHERE POID=%s", (poid,))
             conn.commit()
@@ -2727,7 +3100,7 @@ def receive_purchase_order(poid):
 
         warehouse_id = po.get('WarehouseID')
         if not warehouse_id:
-            inventory = lock_inventory_for_product(cursor, remaining[0][0])
+            inventory = lock_inventory_for_product(cursor, remaining[0][1])
             if not inventory:
                 conn.rollback()
                 return jsonify({'error': 'Sản phẩm chưa có bản ghi tồn kho. Vui lòng chỉ định WarehouseID.', 'code': 409}), 409
@@ -2740,16 +3113,18 @@ def receive_purchase_order(poid):
             VALUES (%s, %s, %s, %s, NOW(), %s, 'Posted')
         """, (grnid, poid, warehouse_id, performed_by, 'Legacy receive endpoint'))
         first_result = None
-        for line_no, (product_id, qty) in enumerate(remaining, start=1):
+        for line_no, (po_line_no, product_id, qty) in enumerate(remaining, start=1):
             cursor.execute("""
                 INSERT INTO goods_receipt_items (GRNID, LineNo, ProductID, QuantityReceived)
                 VALUES (%s, %s, %s, %s)
             """, (grnid, line_no, product_id, qty))
+            # Cập nhật đúng DÒNG PO (LineNo), không theo ProductID: PO có 2 dòng cùng sản
+            # phẩm sẽ không bị ghi đè sai.
             cursor.execute("""
                 UPDATE purchase_order_items
-                SET ReceivedQuantity = Quantity
-                WHERE POID=%s AND ProductID=%s
-            """, (poid, product_id))
+                SET ReceivedQuantity = ReceivedQuantity + %s
+                WHERE POID=%s AND LineNo=%s
+            """, (qty, poid, po_line_no))
             result = stock_in(
                 cursor, product_id, warehouse_id, qty, 'GoodsReceipt', 'GRN', grnid,
                 f'Nhận hàng theo GRN {grnid} cho PO {poid}', performed_by,
@@ -2757,6 +3132,8 @@ def receive_purchase_order(poid):
             if first_result is None:
                 first_result = result
         cursor.execute("UPDATE purchase_orders SET Status='Received' WHERE POID=%s", (poid,))
+        audit(cursor, 'GRN_POSTED', entity_type='po', entity_id=poid, from_status=po['Status'],
+              to_status='Received', detail=f'GRN={grnid} Warehouse={warehouse_id} (legacy receive)')
         conn.commit()
         return jsonify({
             'message': 'Nhập kho thành công',
@@ -2828,6 +3205,8 @@ def update_purchase_order_status(poid):
                 conn.rollback()
                 return jsonify({'error': f'Không thể hủy đơn ở trạng thái {po["Status"]}', 'code': 409}), 409
             cursor.execute("UPDATE purchase_orders SET Status='Cancelled' WHERE POID=%s", (poid,))
+        audit(cursor, 'PO_STATUS_CHANGED', entity_type='po', entity_id=poid,
+              from_status=po['Status'], to_status=new_status)
         conn.commit()
         return jsonify({'message': 'Đã cập nhật đơn mua hàng', 'POID': poid, 'Status': new_status})
     except Exception:
@@ -2919,9 +3298,11 @@ def add_return_order():
         if role in ORG_ROLES and (not org_id or order['OrganizationID'] != org_id):
             conn.rollback()
             return jsonify({'error': 'Forbidden: Không có quyền trả đơn hàng này', 'code': 403}), 403
-        if order['Status'] not in ('Accepted', 'Processing', 'Completed'):
+        # Chỉ trả hàng khi đã giao xong (Completed). Đơn Accepted/Processing chưa tới tay
+        # khách: nếu không muốn nhận thì HỦY đơn (hoàn kho), không phải "trả hàng".
+        if order['Status'] != 'Completed':
             conn.rollback()
-            return jsonify({'error': 'Chỉ có thể yêu cầu trả hàng cho đơn đã duyệt hoặc đã giao', 'code': 409}), 409
+            return jsonify({'error': 'Chỉ có thể yêu cầu trả hàng cho đơn đã hoàn tất (Completed). Đơn chưa giao hãy dùng chức năng hủy đơn.', 'code': 409}), 409
         if quantity > int(order['Quantity']):
             conn.rollback()
             return jsonify({'error': f'Số lượng trả vượt quá số lượng đơn ({order["Quantity"]})', 'code': 400}), 400
@@ -2941,6 +3322,8 @@ def add_return_order():
                 (ReturnID, OriginalOrderID, ProductID, Quantity, Reason, Status, RefundAmount, OrganizationID)
             VALUES (%s, %s, %s, %s, %s, 'Pending', 0, %s)
         """, (return_id, order_id, order['ProductID'], quantity, reason, order.get('OrganizationID')))
+        audit(cursor, 'RETURN_CREATED', entity_type='return', entity_id=return_id, to_status='Pending',
+              detail=f'Order={order_id} Qty={quantity}')
         conn.commit()
         return jsonify({'message': 'Đã tạo yêu cầu trả hàng', 'ReturnID': return_id}), 201
     except Exception:
@@ -2988,36 +3371,39 @@ def update_return_status(rid):
         refund_status = 'Rejected' if new_status == 'Rejected' else 'Pending'
         if new_status == 'Approved':
             cursor.execute("""
-                SELECT OrderID, ProductID, Quantity, Bill, Status
+                SELECT OrderID, ProductID, Quantity, Bill, VatAmount, Status
                 FROM orders WHERE OrderID=%s FOR UPDATE
             """, (ret['OriginalOrderID'],))
             order = cursor.fetchone()
             if not order:
                 conn.rollback()
                 return jsonify({'error': 'Không tìm thấy đơn hàng gốc', 'code': 404}), 404
+            # Tính cả đơn đã Received: sau khi nhập kho trả hàng, trạng thái chuyển Approved→Received
+            # nên chỉ đếm 'Approved' sẽ bỏ sót số lượng đã trả.
             cursor.execute("""
                 SELECT Quantity FROM return_orders
-                WHERE OriginalOrderID=%s AND Status='Approved' FOR UPDATE
+                WHERE OriginalOrderID=%s AND Status IN ('Approved','Received') FOR UPDATE
             """, (ret['OriginalOrderID'],))
             approved_so_far = sum(int(r['Quantity']) for r in cursor.fetchall())
             if approved_so_far + int(ret['Quantity']) > int(order['Quantity']):
                 conn.rollback()
                 return jsonify({'error': 'Tổng số lượng trả vượt quá số lượng đơn hàng', 'code': 409}), 409
-            if int(order['Quantity']) > 0:
-                refund_amount = round(
-                    (float(order['Bill']) / int(order['Quantity'])) * int(ret['Quantity']), 2
-                )
+            # Hoàn theo tổng thanh toán (Bill + VAT), Decimal, làm tròn HALF_UP
+            refund_amount = calc_refund(order['Bill'], order['VatAmount'], order['Quantity'], ret['Quantity'])
 
         cursor.execute("""
             UPDATE return_orders
             SET Status=%s, RefundAmount=%s, RefundStatus=%s, ReviewedBy=%s, ReviewedAt=NOW()
             WHERE ReturnID=%s
         """, (new_status, refund_amount, refund_status, current_identity(), rid))
+        audit(cursor, 'RETURN_STATUS_CHANGED', entity_type='return', entity_id=rid,
+              from_status=ret['Status'], to_status=new_status,
+              detail=f'Order={ret["OriginalOrderID"]} Refund={refund_amount}')
         conn.commit()
         return jsonify({
             'message': 'Đã duyệt yêu cầu trả hàng' if new_status == 'Approved' else 'Đã từ chối yêu cầu trả hàng',
             'ReturnID': rid,
-            'RefundAmount': refund_amount,
+            'RefundAmount': float(refund_amount),  # Decimal -> số (Flask mặc định serialize Decimal thành chuỗi)
             'Note': 'Hàng chỉ được nhập kho khi xác nhận đã nhận hàng trả.',
         })
     except Exception:
@@ -3066,7 +3452,14 @@ def receive_return_order(rid):
                 ORDER BY CreatedAt DESC, TransactionID DESC LIMIT 1
             """, (ret['OriginalOrderID'], ret['ProductID']))
             origin = cursor.fetchone()
-            warehouse_id = origin['WarehouseID'] if origin else 'W001'
+            if not origin:
+                # Không đoán kho (trước đây mặc định 'W001' có thể nhập nhầm kho hoặc không tồn tại)
+                conn.rollback()
+                return jsonify({
+                    'error': 'Không xác định được kho xuất gốc của đơn. Vui lòng chọn WarehouseID nhập hàng trả.',
+                    'code': 409,
+                }), 409
+            warehouse_id = origin['WarehouseID']
         cursor.execute("SELECT 1 FROM warehouse WHERE WarehouseID=%s", (warehouse_id,))
         if not cursor.fetchone():
             conn.rollback()
@@ -3082,6 +3475,9 @@ def receive_return_order(rid):
             SET Status='Received', RefundStatus='Completed', ReceivedAt=NOW()
             WHERE ReturnID=%s
         """, (rid,))
+        audit(cursor, 'RETURN_RECEIVED', entity_type='return', entity_id=rid,
+              from_status='Approved', to_status='Received',
+              detail=f'Order={ret["OriginalOrderID"]} Warehouse={warehouse_id} Qty={ret["Quantity"]}')
         conn.commit()
         return jsonify({
             'message': 'Đã nhập kho hàng trả',
@@ -3340,6 +3736,8 @@ def complete_stocktake_session(sid):
             SET Status='Completed', CompletedBy=%s, CompletedAt=NOW()
             WHERE SessionID=%s
         """, (current_identity(), sid))
+        audit(cursor, 'STOCKTAKE_COMPLETED', entity_type='stocktake', entity_id=sid,
+              to_status='Completed', detail=f'Adjusted={adjusted} Skipped={skipped}')
         conn.commit()
         return jsonify({
             'message': 'Hoàn tất kiểm kê',
