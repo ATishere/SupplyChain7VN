@@ -937,6 +937,7 @@ def add_organization():
             cursor.execute("""
                 UPDATE customer SET OrganizationID=%s, CustomerType='Business' WHERE CustomerID=%s
             """, (org_id, customer_id))
+        audit(cursor, 'ORG_CREATED', entity_type='organization', entity_id=str(org_id)[:40])
         conn.commit()
         return jsonify({'message': 'Đã tạo tổ chức', 'OrganizationID': org_id}), 201
     except IntegrityError as e:
@@ -1013,6 +1014,7 @@ def update_organization(oid):
                 params.append(clean[field])
         params.append(oid)
         cursor.execute(f"UPDATE organizations SET {', '.join(sets)} WHERE OrganizationID=%s", tuple(params))
+        audit(cursor, 'ORG_UPDATED', entity_type='organization', entity_id=str(oid)[:40])
         conn.commit()
         return jsonify({'message': 'Đã cập nhật tổ chức'})
     except IntegrityError as e:
@@ -1581,6 +1583,7 @@ def add_supplier():
         INSERT INTO supplier (SupplierID, SupplierName, ContactNumber, Location, TaxCode, Email, Rating, OnTimeRate)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
     """, (d['SupplierID'], d['SupplierName'], d['ContactNumber'], d['Location'], d.get('TaxCode'), d.get('Email'), rating, on_time_rate))
+    audit(cursor, 'SUPPLIER_CREATED', entity_type='supplier', entity_id=str(d['SupplierID'])[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Supplier added'}), 201
 
@@ -1622,6 +1625,7 @@ def update_supplier(sid):
         UPDATE supplier SET SupplierName=%s, ContactNumber=%s, Location=%s, TaxCode=%s, Email=%s, Rating=%s, OnTimeRate=%s
         WHERE SupplierID=%s
     """, (clean['SupplierName'], clean['ContactNumber'], clean['Location'], clean.get('TaxCode'), clean.get('Email'), rating, on_time_rate, sid))
+    audit(cursor, 'SUPPLIER_UPDATED', entity_type='supplier', entity_id=str(sid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Supplier updated'})
 
@@ -1636,6 +1640,7 @@ def delete_supplier(sid):
     if cursor.rowcount == 0:
         conn.rollback(); cursor.close(); conn.close()
         return jsonify({'error': 'Không tìm thấy nhà cung cấp', 'code': 404}), 404
+    audit(cursor, 'SUPPLIER_DELETED', entity_type='supplier', entity_id=str(sid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Supplier deleted'})
 
@@ -1661,7 +1666,7 @@ def add_product():
     if err: return err
     d = request.json
     try:
-        unit_price = float(d.get('UnitPrice', 0))
+        unit_price = to_money(d.get('UnitPrice', 0), 'UnitPrice')
     except (TypeError, ValueError):
         return jsonify({'error': 'UnitPrice không hợp lệ', 'code': 400}), 400
     if unit_price < 0:
@@ -1672,6 +1677,7 @@ def add_product():
         INSERT INTO product (ProductID, ProductName, Category, UnitPrice, SupplierID, Unit, Origin)
         VALUES (%s, %s, %s, %s, %s, %s, %s)
     """, (d['ProductID'], d['ProductName'], d['Category'], unit_price, d['SupplierID'], d.get('Unit', 'Cái'), d.get('Origin', 'Việt Nam')))
+    audit(cursor, 'PRODUCT_CREATED', entity_type='product', entity_id=str(d['ProductID'])[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Product added'}), 201
 
@@ -1691,7 +1697,7 @@ def update_product(pid):
             return jsonify({'error': f'Thiếu trường bắt buộc: {req_field}', 'code': 400}), 400
 
     try:
-        unit_price = float(clean.get('UnitPrice', 0))
+        unit_price = to_money(clean.get('UnitPrice', 0), 'UnitPrice')
     except (TypeError, ValueError):
         return jsonify({'error': 'UnitPrice không hợp lệ', 'code': 400}), 400
     if unit_price < 0:
@@ -1706,6 +1712,7 @@ def update_product(pid):
         UPDATE product SET ProductName=%s, Category=%s, UnitPrice=%s, SupplierID=%s, Unit=%s, Origin=%s
         WHERE ProductID=%s
     """, (clean['ProductName'], clean['Category'], unit_price, clean['SupplierID'], clean.get('Unit', 'Cái'), clean.get('Origin', 'Việt Nam'), pid))
+    audit(cursor, 'PRODUCT_UPDATED', entity_type='product', entity_id=str(pid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Product updated'})
 
@@ -1720,6 +1727,7 @@ def delete_product(pid):
     if cursor.rowcount == 0:
         conn.rollback(); cursor.close(); conn.close()
         return jsonify({'error': 'Không tìm thấy sản phẩm', 'code': 404}), 404
+    audit(cursor, 'PRODUCT_DELETED', entity_type='product', entity_id=str(pid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Product deleted'})
 
@@ -1750,6 +1758,7 @@ def add_warehouse():
         INSERT INTO warehouse (WarehouseID, WarehouseName, Location, Capacity, ProvinceCode)
         VALUES (%s, %s, %s, %s, %s)
     """, (d['WarehouseID'], d['WarehouseName'], d['Location'], d['Capacity'], d.get('ProvinceCode')))
+    audit(cursor, 'WAREHOUSE_CREATED', entity_type='warehouse', entity_id=str(d['WarehouseID'])[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Warehouse added'}), 201
 
@@ -1785,6 +1794,7 @@ def update_warehouse(wid):
         UPDATE warehouse SET WarehouseName=%s, Location=%s, Capacity=%s, ProvinceCode=%s
         WHERE WarehouseID=%s
     """, (clean['WarehouseName'], clean['Location'], capacity, clean.get('ProvinceCode'), wid))
+    audit(cursor, 'WAREHOUSE_UPDATED', entity_type='warehouse', entity_id=str(wid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Warehouse updated'})
 
@@ -1799,6 +1809,7 @@ def delete_warehouse(wid):
     if cursor.rowcount == 0:
         conn.rollback(); cursor.close(); conn.close()
         return jsonify({'error': 'Không tìm thấy kho hàng', 'code': 404}), 404
+    audit(cursor, 'WAREHOUSE_DELETED', entity_type='warehouse', entity_id=str(wid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Warehouse deleted'})
 
@@ -1835,6 +1846,7 @@ def add_inventory():
         INSERT INTO inventory (InventoryID, QuantityAvailable, ProductID, WarehouseID)
         VALUES (%s, %s, %s, %s)
     """, (d['InventoryID'], qty, d['ProductID'], d['WarehouseID']))
+    audit(cursor, 'INVENTORY_CREATED', entity_type='inventory', entity_id=str(d['InventoryID'])[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Inventory added'}), 201
 
@@ -1869,6 +1881,7 @@ def update_inventory(iid):
         UPDATE inventory SET QuantityAvailable=%s, ProductID=%s, WarehouseID=%s
         WHERE InventoryID=%s
     """, (qty, clean['ProductID'], clean['WarehouseID'], iid))
+    audit(cursor, 'INVENTORY_UPDATED', entity_type='inventory', entity_id=str(iid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Inventory updated'})
 
@@ -1883,6 +1896,7 @@ def delete_inventory(iid):
     if cursor.rowcount == 0:
         conn.rollback(); cursor.close(); conn.close()
         return jsonify({'error': 'Không tìm thấy bản ghi tồn kho', 'code': 404}), 404
+    audit(cursor, 'INVENTORY_DELETED', entity_type='inventory', entity_id=str(iid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Inventory deleted'})
 
@@ -2023,6 +2037,7 @@ def add_customer():
         INSERT INTO customer (CustomerID, CustomerName, ContactNumber, Address, TaxCode, CustomerType)
         VALUES (%s, %s, %s, %s, %s, %s)
     """, (d['CustomerID'], d['CustomerName'], d['ContactNumber'], d['Address'], d.get('TaxCode'), d.get('CustomerType', 'Individual')))
+    audit(cursor, 'CUSTOMER_CREATED', entity_type='customer', entity_id=str(d['CustomerID'])[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Customer added'}), 201
 
@@ -2077,6 +2092,7 @@ def update_customer(cid):
             UPDATE customer SET CustomerName=%s, ContactNumber=%s, Address=%s, TaxCode=%s, CustomerType=%s
             WHERE CustomerID=%s
         """, (customer_name, contact_number, address, tax_code, customer_type, cid))
+        audit(cursor, 'CUSTOMER_UPDATED', entity_type='customer', entity_id=str(cid)[:40])
         conn.commit()
         return jsonify({'message': 'Customer updated'})
     except Exception as e:
@@ -2098,6 +2114,7 @@ def delete_customer(cid):
     if cursor.rowcount == 0:
         conn.rollback(); cursor.close(); conn.close()
         return jsonify({'error': 'Không tìm thấy khách hàng', 'code': 404}), 404
+    audit(cursor, 'CUSTOMER_DELETED', entity_type='customer', entity_id=str(cid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Customer deleted'})
 
@@ -2392,6 +2409,7 @@ def delete_order(oid):
         cursor.close(); conn.close()
         return jsonify({'error': 'Chỉ có thể xóa đơn hàng đang chờ duyệt (Pending)', 'code': 409}), 409
     cursor.execute("DELETE FROM orders WHERE OrderID=%s", (oid,))
+    audit(cursor, 'ORDER_DELETED', entity_type='order', entity_id=str(oid)[:40])
     conn.commit(); cursor.close(); conn.close()
     return jsonify({'message': 'Order deleted'})
 
@@ -2659,6 +2677,7 @@ def add_purchase_requisition():
                 INSERT INTO purchase_requisition_items (PRID, LineNo, ProductID, Quantity)
                 VALUES (%s, %s, %s, %s)
             """, (prid, line_no, product_id, quantity))
+        audit(cursor, 'PR_CREATED', entity_type='pr', entity_id=str(prid)[:40])
         conn.commit()
         return jsonify({
             'message': 'Đã tạo yêu cầu mua hàng',
@@ -2700,6 +2719,7 @@ def update_purchase_requisition_status(prid):
             conn.rollback()
             return jsonify({'error': 'Không tìm thấy yêu cầu mua hàng', 'code': 404}), 404
         if row['Status'] == new_status:
+            audit(cursor, 'PR_STATUS_CHANGED', entity_type='pr', entity_id=str(prid)[:40])
             conn.commit()
             return jsonify({'message': f'Yêu cầu mua đã ở trạng thái {new_status}'})
         if row['Status'] not in ('Pending_Approval', 'Draft'):
@@ -2784,8 +2804,8 @@ def add_purchase_order():
         return jsonify({'error': str(e), 'code': 400}), 400
     warehouse_id = str(clean.get('WarehouseID') or '').strip() or None
     try:
-        tax_amount = float(clean.get('TaxAmount') or 0)
-        shipping_fee = float(clean.get('ShippingFee') or 0)
+        tax_amount = to_money(clean.get('TaxAmount') or 0, 'TaxAmount')
+        shipping_fee = to_money(clean.get('ShippingFee') or 0, 'ShippingFee')
     except (TypeError, ValueError):
         return jsonify({'error': 'TaxAmount/ShippingFee không hợp lệ', 'code': 400}), 400
     if tax_amount < 0 or shipping_fee < 0:
@@ -2838,14 +2858,14 @@ def add_purchase_order():
                 WHERE i.PRID=%s ORDER BY i.LineNo
             """, (prid,))
             lines = [
-                {'ProductID': r['ProductID'], 'Quantity': int(r['Quantity']), 'UnitPrice': float(r['UnitPrice'] or 0)}
+                {'ProductID': r['ProductID'], 'Quantity': int(r['Quantity']), 'UnitPrice': to_money(r['UnitPrice'] or 0, 'Đơn giá')}
                 for r in cursor.fetchall()
             ]
             if not lines and pr.get('ProductID') and pr.get('Quantity'):
                 cursor.execute("SELECT UnitPrice FROM product WHERE ProductID=%s", (pr['ProductID'],))
                 prod = cursor.fetchone()
                 lines = [{'ProductID': pr['ProductID'], 'Quantity': int(pr['Quantity']),
-                          'UnitPrice': float((prod or {}).get('UnitPrice') or 0)}]
+                          'UnitPrice': to_money((prod or {}).get('UnitPrice') or 0, 'Đơn giá')}]
             if not lines:
                 conn.rollback()
                 return jsonify({'error': 'Yêu cầu mua không có dòng hàng', 'code': 409}), 409
@@ -2885,7 +2905,7 @@ def add_purchase_order():
                     return jsonify({'error': f'Sản phẩm {product_id} không tồn tại', 'code': 400}), 400
                 raw_price = entry.get('UnitPrice')
                 try:
-                    unit_price = float(raw_price) if raw_price not in (None, '') else float(prod['UnitPrice'] or 0)
+                    unit_price = to_money(raw_price, 'UnitPrice') if raw_price not in (None, '') else to_money(prod['UnitPrice'] or 0, 'UnitPrice')
                 except (TypeError, ValueError):
                     conn.rollback()
                     return jsonify({'error': f'UnitPrice không hợp lệ ở dòng {line_no}', 'code': 400}), 400
@@ -2894,7 +2914,7 @@ def add_purchase_order():
                     return jsonify({'error': f'UnitPrice không được âm ở dòng {line_no}', 'code': 400}), 400
                 lines.append({'ProductID': product_id, 'Quantity': quantity, 'UnitPrice': unit_price})
 
-        subtotal = round(sum(line['Quantity'] * line['UnitPrice'] for line in lines), 2)
+        subtotal = to_money(sum((calc_line_bill(line['UnitPrice'], line['Quantity']) for line in lines), 0), 'Tổng tiền')
         first = lines[0]
         poid = next_entity_id(cursor, 'PO', 'PO')
         cursor.execute("""
@@ -2906,7 +2926,7 @@ def add_purchase_order():
               first['UnitPrice'], subtotal, order_date, expected_date, warehouse_id,
               tax_amount, shipping_fee, notes, user_id_by_username(cursor, get_jwt().get('sub'))))
         for line_no, line in enumerate(lines, start=1):
-            line_total = round(line['Quantity'] * line['UnitPrice'], 2)
+            line_total = calc_line_bill(line['UnitPrice'], line['Quantity'])
             cursor.execute("""
                 INSERT INTO purchase_order_items
                     (POID, LineNo, ProductID, Quantity, UnitPrice, LineTotal, ReceivedQuantity)
@@ -2914,13 +2934,14 @@ def add_purchase_order():
             """, (poid, line_no, line['ProductID'], line['Quantity'], line['UnitPrice'], line_total))
         if prid:
             cursor.execute("UPDATE purchase_requisitions SET Status='Converted' WHERE PRID=%s", (prid,))
+        audit(cursor, 'PO_CREATED', entity_type='po', entity_id=str(poid)[:40])
         conn.commit()
         return jsonify({
             'message': 'Đã tạo đơn mua hàng',
             'POID': poid,
-            'TotalAmount': subtotal,
+            'TotalAmount': float(subtotal),
             'ItemCount': len(lines),
-            'GrandTotal': round(subtotal + tax_amount + shipping_fee, 2),
+            'GrandTotal': float(to_money(subtotal + tax_amount + shipping_fee, 'Tổng cộng')),
         }), 201
     except Exception:
         if conn:
@@ -3623,6 +3644,7 @@ def create_stocktake_session():
                     (SessionID, ProductID, SystemQuantity, ActualQuantity, Difference)
                 VALUES (%s, %s, %s, NULL, NULL)
             """, (session_id, row['ProductID'], int(row['QuantityAvailable'] or 0)))
+        audit(cursor, 'STOCKTAKE_CREATED', entity_type='stocktake', entity_id=str(session_id)[:40])
         conn.commit()
         return jsonify({
             'message': 'Đã tạo phiên kiểm kê',
@@ -3722,6 +3744,7 @@ def update_stocktake_items(sid):
 
         if session['Status'] == 'Draft':
             cursor.execute("UPDATE stocktake_sessions SET Status='In_Progress' WHERE SessionID=%s", (sid,))
+        audit(cursor, 'STOCKTAKE_ITEMS_UPDATED', entity_type='stocktake', entity_id=str(sid)[:40])
         conn.commit()
         return jsonify({'message': 'Đã cập nhật số lượng thực tế', 'Updated': updated})
     except Exception:
