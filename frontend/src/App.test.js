@@ -61,3 +61,34 @@ test("vai trò không có quyền vào trang đó bị chuyển về trang chủ
   renderAt("/suppliers");   // trang của admin
   await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/orgDashboard"));
 });
+
+test("menu admin được nhóm theo nghiệp vụ", async () => {
+  renderAt("/suppliers");
+  await screen.findByRole("link", { name: /Nhà cung cấp/ });
+  ["DANH MỤC", "MUA HÀNG", "BÁN HÀNG", "KHO"].forEach(g => expect(screen.getByText(g)).toBeInTheDocument());
+  expect(screen.queryByText("ĐIỀU HƯỚNG")).toBeNull();
+});
+
+test("nút ☰ mở/đóng menu trên màn hình nhỏ và menu tự đóng khi chuyển trang", async () => {
+  renderAt("/suppliers");
+  await screen.findByRole("link", { name: /Nhà cung cấp/ });
+  const sidebar = document.getElementById("app-sidebar");
+  expect(sidebar).not.toHaveClass("open");
+
+  const toggle = screen.getByRole("button", { name: "Mở menu", hidden: true })   // jsdom không đánh giá @media nên nút ☰ bị coi là ẩn;
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  userEvent.click(toggle);
+  expect(sidebar).toHaveClass("open");
+  expect(screen.getByRole("button", { name: "Đóng menu", hidden: true })).toHaveAttribute("aria-expanded", "true");
+
+  userEvent.click(screen.getByRole("link", { name: /Đơn hàng/ }));
+  await waitFor(() => expect(sidebar).not.toHaveClass("open"));
+});
+
+test("nút đăng xuất và vùng nội dung chính có tên truy cập", async () => {
+  renderAt("/suppliers");
+  await screen.findByRole("link", { name: /Nhà cung cấp/ });
+  expect(screen.getByRole("button", { name: "Đăng xuất" })).toBeInTheDocument();
+  expect(screen.getByRole("main")).toBeInTheDocument();
+  expect(screen.getByRole("navigation", { name: "Điều hướng chính" })).toBeInTheDocument();
+});

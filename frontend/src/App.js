@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, Fragment } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTableView, SortableHeader, TablePager } from "./tableView";
 import { CSVLink } from "react-csv";
@@ -8,7 +8,7 @@ const API = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
 
 const fontLink = document.createElement("link");
 fontLink.rel = "stylesheet";
-fontLink.href = "https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Be+Vietnam+Pro:wght@300;400;500;700;800&display=swap";
+fontLink.href = "https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700;800&display=swap";
 document.head.appendChild(fontLink);
 
 const globalStyle = document.createElement("style");
@@ -19,7 +19,7 @@ globalStyle.textContent = `
     --bg: #F5F7FA;
     --surface: #FFFFFF;
     --border: #E5E7EB;
-    --text: #1F2937; --sub: #6B7280; --muted: #6B7280; --muted-2: #9CA3AF;
+    --text: #1F2937; --sub: #6B7280; --muted: #6B7280; --muted-2: #6B7280;
     --font-head: 'Be Vietnam Pro', sans-serif;
     --font-body: 'Be Vietnam Pro', sans-serif;
   }
@@ -55,7 +55,7 @@ globalStyle.textContent = `
     transition:border-color 0.2s, box-shadow 0.2s;
   }
   .glass-input:focus { border-color:#DA251D; box-shadow:0 0 0 3px rgba(218,37,29,0.10); }
-  .glass-input::placeholder { color:#9CA3AF; }
+  .glass-input::placeholder { color:#6B7280; }
   select.glass-input option { background:#FFFFFF; color:#1F2937; }
   .trow { transition:background 0.15s; }
   .trow:hover { background:#FAFAFA !important; }
@@ -101,6 +101,33 @@ globalStyle.textContent = `
   }
   .order-id-btn:hover {
     background:#FEE2E2;
+  }
+
+  /* Bàn phím: viền focus rõ ràng cho mọi phần tử tương tác (WCAG 2.4.7) */
+  :focus-visible { outline:2px solid #DA251D; outline-offset:2px; }
+  .glass-input:focus-visible { outline:none; }
+  .nav-group { font-size:10px; color:var(--muted); letter-spacing:1.5px; padding:0 10px; margin:14px 0 6px; }
+  .app-topbar, .app-backdrop { display:none; }
+  .app-main { min-width:0; }
+  /* Responsive: lưới tự co lại, menu trượt ra từ bên trái ở màn hình nhỏ */
+  @media (max-width: 1024px) {
+    [style*="repeat(4"], [style*="repeat(3"] { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  }
+  @media (max-width: 900px) {
+    .app-topbar { display:flex; align-items:center; gap:12px; position:fixed; top:0; left:0; right:0; height:52px; padding:0 14px; background:#FFFFFF; border-bottom:1px solid #E5E7EB; z-index:30; }
+    .app-sidebar { transform:translateX(-100%); transition:transform 0.2s ease; z-index:40 !important; box-shadow:0 0 24px rgba(0,0,0,0.18); }
+    .app-sidebar.open { transform:none; }
+    .app-backdrop { display:block; position:fixed; inset:0; background:rgba(17,24,39,0.4); z-index:35; }
+    .app-main { margin-left:0 !important; max-width:100vw !important; padding:68px 16px 24px !important; }
+  }
+  @media (max-width: 640px) {
+    [style*="repeat(4"], [style*="repeat(3"], [style*="grid-template-columns: 1fr 1fr"] { grid-template-columns: minmax(0, 1fr) !important; }
+    .land-nav { padding:12px 16px !important; }
+    .land-tag { display:none !important; }
+    .land-nav .btn-primary { margin-left:0 !important; padding:9px 16px !important; white-space:nowrap; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration:0.01ms !important; animation-iteration-count:1 !important; transition-duration:0.01ms !important; }
   }
 
 `;
@@ -273,7 +300,23 @@ const Card3D = ({ children, style:s={}, gradient }) => (
 );
 const GlassInput  = (props) => <input className="glass-input" {...props} />;
 const GlassSelect = ({ children, ...props }) => <select className="glass-input" {...props}>{children}</select>;
-const Label       = ({ children }) => <label style={{ fontSize:11, color:"#6B7280", letterSpacing:0.6, display:"block", marginBottom:6, fontWeight:600 }}>{children}</label>;
+let _uiSeq = 0;
+const _modalStack = [];
+// Gắn nhãn với ô nhập liền sau nó trong cùng khối cha: bấm nhãn là focus được ô, trình đọc màn hình đọc đúng tên ô.
+const Label = ({ children }) => {
+  const ref = useRef(null);
+  useEffect(() => {
+    const lab = ref.current;
+    const parent = lab && lab.parentElement;
+    if (!parent) return;
+    const field = [...parent.querySelectorAll("input, select, textarea")]
+      .find(el => lab.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!field) return;
+    if (!field.id) field.id = `fld-${++_uiSeq}`;
+    lab.htmlFor = field.id;
+  });
+  return <label ref={ref} style={{ fontSize:11, color:"#6B7280", letterSpacing:0.6, display:"block", marginBottom:6, fontWeight:600 }}>{children}</label>;
+};
 const ProfileRow  = ({ label, value }) => (
   <div>
     <Label>{label}</Label>
@@ -282,6 +325,29 @@ const ProfileRow  = ({ label, value }) => (
 );
 const IdBadge     = ({ id }) => <span style={{ background:"#FEF2F2", color:"#DA251D", border:"1px solid #FECACA", borderRadius:6, padding:"2px 8px", fontSize:11, fontWeight:600 }}>{id}</span>;
 const Spinner     = () => <div className="spinner" />;
+
+const _confirmRef = { fn: null };
+// Hộp thoại xác nhận dạng Promise: `if (!(await askConfirm("..."))) return;`
+const askConfirm = (message, opts = {}) => new Promise(resolve => {
+  if (_confirmRef.fn) _confirmRef.fn({ message, resolve, ...opts });
+  else resolve(window.confirm(message));   // chưa có ConfirmHost thì dùng hộp thoại của trình duyệt
+});
+const ConfirmHost = () => {
+  const [req, setReq] = useState(null);
+  _confirmRef.fn = setReq;
+  if (!req) return null;
+  const danger = req.danger ?? /hủy/i.test(req.message);
+  const done = (ok) => { req.resolve(ok); setReq(null); };
+  return (
+    <Modal title={req.title || "Xác nhận"} onClose={() => done(false)}>
+      <p style={{ fontSize:14, lineHeight:1.6, color:"#374151", marginBottom:22 }}>{req.message}</p>
+      <div style={{ display:"flex", justifyContent:"flex-end", gap:10 }}>
+        <button type="button" className="btn-ghost" autoFocus onClick={() => done(false)}>Quay lại</button>
+        <button type="button" className={danger ? "btn-danger" : "btn-primary"} onClick={() => done(true)}>{req.confirmLabel || "Xác nhận"}</button>
+      </div>
+    </Modal>
+  );
+};
 
 const _toastRef = { fn: null };
 const showToast = (msg, type = 'success') => _toastRef.fn?.(msg, type);
@@ -292,9 +358,9 @@ const ToastContainer = () => {
     setToasts(t => [...t, { id, msg, type }]);
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 3500);
   };
-  if (!toasts.length) return null;
   return (
-    <div style={{ position:'fixed', top:24, right:24, zIndex:9999, display:'flex', flexDirection:'column', gap:10, pointerEvents:'none' }}>
+    <>
+    <div role="status" aria-live="polite" style={{ position:'fixed', top:24, right:24, zIndex:9999, display:'flex', flexDirection:'column', gap:10, pointerEvents:'none' }}>
       {toasts.map(t => (
         <div key={t.id} className="glass fade-up" style={{
           display:'flex', alignItems:'center', gap:12,
@@ -311,6 +377,8 @@ const ToastContainer = () => {
         </div>
       ))}
     </div>
+    <ConfirmHost />
+    </>
   );
 };
 
@@ -362,17 +430,50 @@ const TableHeader = ({ cols }) => (
   </thead>
 );
 
-const Modal = ({ title, onClose, children, wide }) => (
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const Modal = ({ title, onClose, children, wide }) => {
+  const dialogRef = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const idRef = useRef(null);
+  if (!idRef.current) idRef.current = `modal-title-${++_uiSeq}`;
+  // Dialog đúng nghĩa: Esc để đóng, giữ focus trong hộp thoại, trả focus về nơi mở khi đóng.
+  useEffect(() => {
+    const el = dialogRef.current;
+    const prev = document.activeElement;
+    const token = {};
+    _modalStack.push(token);
+    if (el && !el.contains(document.activeElement)) el.focus();
+    const onKey = (e) => {
+      if (_modalStack[_modalStack.length - 1] !== token) return;   // chỉ hộp thoại trên cùng xử lý phím
+      if (e.key === "Escape") { e.preventDefault(); if (closeRef.current) closeRef.current(); return; }
+      if (e.key !== "Tab" || !el) return;
+      const items = [...el.querySelectorAll(FOCUSABLE)].filter(n => n.getClientRects().length > 0);
+      if (!items.length) { e.preventDefault(); el.focus(); return; }
+      const first = items[0], last = items[items.length - 1], active = document.activeElement;
+      if (e.shiftKey && (active === first || active === el)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      const i = _modalStack.indexOf(token);
+      if (i >= 0) _modalStack.splice(i, 1);
+      if (prev && prev.focus && document.contains(prev)) prev.focus();
+    };
+  }, []);
+  return (
   <div style={{ position:"fixed", inset:0, background:"rgba(17,24,39,0.5)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:1000 }}>
-    <div className="glass fade-up" style={{ padding:28, width: wide ? 900 : 620, maxWidth:"95vw", maxHeight:"90vh", overflowY:"auto", borderRadius:12 }}>
+    <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={idRef.current} tabIndex={-1} className="glass fade-up" style={{ outline:"none", padding:28, width: wide ? 900 : 620, maxWidth:"95vw", maxHeight:"90vh", overflowY:"auto", borderRadius:12 }}>
       <div style={{ display:"flex", justifyContent:"space-between", marginBottom:22 }}>
-        <span style={{ fontFamily:"var(--font-head)", fontSize:20, fontWeight:600 }}>{title}</span>
-        <button onClick={onClose} style={{ background:"#FFFFFF", border:"1px solid #D1D5DB", color:"#6B7280", cursor:"pointer", borderRadius:8, width:32, height:32, fontSize:18, display:"flex", alignItems:"center", justifyContent:"center" }}>×</button>
+        <span id={idRef.current} style={{ fontFamily:"var(--font-head)", fontSize:20, fontWeight:600 }}>{title}</span>
+        <button type="button" aria-label="Đóng" onClick={onClose} style={{ background:"#FFFFFF", border:"1px solid #D1D5DB", color:"#6B7280", cursor:"pointer", borderRadius:8, width:32, height:32, fontSize:18, display:"flex", alignItems:"center", justifyContent:"center" }}>×</button>
       </div>
       {children}
     </div>
   </div>
-);
+  );
+};
 
 const CustomTooltip = ({ active, payload, label }) => {
   if (!active || !payload?.length) return null;
@@ -634,7 +735,7 @@ const LandingPage = ({ onEnter }) => {
 
   return (
     <div style={{ minHeight:"100vh", position:"relative", zIndex:1, overflowX:"hidden" }}>
-      <nav style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"18px 60px", position:"sticky", top:0, zIndex:100, background:"#FFFFFF", borderBottom:"1px solid #E5E7EB" }}>
+      <nav className="land-nav" style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"18px 60px", position:"sticky", top:0, zIndex:100, background:"#FFFFFF", borderBottom:"1px solid #E5E7EB" }}>
         <div style={{ display:"flex", alignItems:"center", gap:12 }}>
           <div style={{ width:42, height:42, background:"linear-gradient(135deg,#DA251D,#FFCD00)", borderRadius:12, display:"flex", alignItems:"center", justifyContent:"center", fontSize:22}}>⬡</div>
           <div style={{ fontFamily:"var(--font-head)", fontSize:22, fontWeight:700, letterSpacing:-0.5 }}>
@@ -642,7 +743,7 @@ const LandingPage = ({ onEnter }) => {
           </div>
         </div>
         <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-          <span style={{ fontSize:12, color:"var(--muted)", letterSpacing:2 }}>QUẢN LÝ CHUỖI CUNG ỨNG</span>
+          <span className="land-tag" style={{ fontSize:12, color:"var(--muted)", letterSpacing:2 }}>QUẢN LÝ CHUỖI CUNG ỨNG</span>
           <button className="btn-primary" onClick={onEnter} style={{ marginLeft:20, padding:"10px 24px", fontSize:14 }}>Đăng nhập →</button>
         </div>
       </nav>
@@ -945,7 +1046,7 @@ const CustomerPortal = ({ onBack }) => {
   };
 
   const cancelOrder = async (order) => {
-    if (!window.confirm(`Bạn chắc chắn muốn hủy đơn ${order.OrderID}?`)) return;
+    if (!await askConfirm(`Bạn chắc chắn muốn hủy đơn ${order.OrderID}?`)) return;
     setCancelling(order.OrderID);
     try {
       await apiPatch(`/orders/${order.OrderID}/status`, { Status: "Cancelled" });
@@ -2443,7 +2544,7 @@ const PurchaseOrders = () => {
   };
 
   const sendToSupplier = async (po) => {
-    if (!window.confirm(`Gửi đơn ${po.POID} tới nhà cung cấp ${po.SupplierName}?`)) return;
+    if (!await askConfirm(`Gửi đơn ${po.POID} tới nhà cung cấp ${po.SupplierName}?`)) return;
     try {
       await apiPatch(`/purchase-orders/${po.POID}/status`, { Status: "Sent" });
       showToast(`Đã gửi ${po.POID} tới nhà cung cấp.`);
@@ -2854,7 +2955,7 @@ const Returns = ({ role }) => {
   useEffect(() => { load(); }, [load]);
 
   const decide = async (r, status) => {
-    if (status === "Approved" && !window.confirm(`Duyệt trả hàng ${r.ReturnID}? Chỉ ghi nhận hoàn tiền — hàng chưa cộng kho cho tới khi nhận hàng trả.`)) return;
+    if (status === "Approved" && !await askConfirm(`Duyệt trả hàng ${r.ReturnID}? Chỉ ghi nhận hoàn tiền — hàng chưa cộng kho cho tới khi nhận hàng trả.`)) return;
     try {
       const res = await apiPatch(`/returns/${r.ReturnID}/status`, { Status: status });
       showToast(status === "Approved" ? `Đã duyệt ${r.ReturnID} · Hoàn tiền ${fmtVnd(res.RefundAmount)}.` : `Đã từ chối ${r.ReturnID}.`);
@@ -3030,7 +3131,7 @@ const Stocktake = () => {
   };
 
   const complete = async () => {
-    if (!window.confirm(`Hoàn tất phiên ${detail.SessionID}? Tồn kho sẽ được cập nhật theo số lượng thực tế.`)) return;
+    if (!await askConfirm(`Hoàn tất phiên ${detail.SessionID}? Tồn kho sẽ được cập nhật theo số lượng thực tế.`)) return;
     setSaving(true);
     try {
       const res = await apiPatch(`/stocktake-sessions/${detail.SessionID}/complete`);
@@ -3532,7 +3633,7 @@ const CustomerRequests = () => {
   };
 
   const convert = async (row) => {
-    if (!window.confirm(`Chuyển ${row.CPRID} thành đơn bán (Sales Order)? Hệ thống kiểm tra tồn kho khi duyệt đơn.`)) return;
+    if (!await askConfirm(`Chuyển ${row.CPRID} thành đơn bán (Sales Order)? Hệ thống kiểm tra tồn kho khi duyệt đơn.`)) return;
     setBusy(true);
     try {
       const res = await apiPost(`/customer-purchase-requests/${row.CPRID}/convert`);
@@ -3813,6 +3914,7 @@ const OrgMembers = ({ role }) => {
     setSaving(false);
   };
 
+  const tv = useTableView(data, { user: r => r.Username, name: r => r.FullName, pos: r => r.Position, role: r => (ROLE_VI[r.Role]||r.Role), email: r => r.Email, status: r => (r.Status||"Active") });
   return (
     <div className="fade-up">
       <PageHeader crumb="THÀNH VIÊN" title="Quản lý thành viên doanh nghiệp"
@@ -3825,10 +3927,10 @@ const OrgMembers = ({ role }) => {
       ) : (
         <GlassCard style={{ padding: 0, overflow: "hidden" }}>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-              <TableHeader cols={["Tên đăng nhập","Họ tên","Chức vụ","Vai trò","Email","Trạng thái","Thao tác"]} />
+            <div style={{ overflowX:"auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <SortableHeader view={tv} cols={[{ label:"Tên đăng nhập", sort:"user" }, { label:"Họ tên", sort:"name" }, { label:"Chức vụ", sort:"pos" }, { label:"Vai trò", sort:"role" }, { label:"Email", sort:"email" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
               <tbody>
-                {data.map(m => (
+                {tv.rows.map(m => (
                   <tr key={m.Username} className="trow" style={{ borderBottom: "1px solid #F3F4F6" }}>
                     <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}><IdBadge id={m.Username} /></td>
                     <td style={{ padding: "12px 16px", fontWeight: 600, whiteSpace: "nowrap" }}>{m.FullName || "—"}</td>
@@ -3845,7 +3947,8 @@ const OrgMembers = ({ role }) => {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
+        <TablePager view={tv} />
           </div>
         </GlassCard>
       )}
@@ -4048,7 +4151,7 @@ const OrgRequests = ({ role }) => {
   };
 
   const cancel = async (row) => {
-    if (!window.confirm(`Hủy yêu cầu ${row.CPRID}?`)) return;
+    if (!await askConfirm(`Hủy yêu cầu ${row.CPRID}?`)) return;
     setBusy(true);
     try {
       await apiPatch(`/customer-purchase-requests/${row.CPRID}/status`, { Status: "Cancelled" });
@@ -4060,7 +4163,7 @@ const OrgRequests = ({ role }) => {
 
   // Duyệt nội bộ: manager chuyển yêu cầu Nháp (do nhân viên tạo) sang Chờ duyệt để gửi quản trị viên.
   const approveInternal = async (row) => {
-    if (!window.confirm(`Duyệt nội bộ và gửi yêu cầu ${row.CPRID} cho nhà cung cấp trung tâm?`)) return;
+    if (!await askConfirm(`Duyệt nội bộ và gửi yêu cầu ${row.CPRID} cho nhà cung cấp trung tâm?`)) return;
     setBusy(true);
     try {
       await apiPatch(`/customer-purchase-requests/${row.CPRID}/status`, { Status: "Submitted" });
@@ -4175,20 +4278,20 @@ const OrgRequests = ({ role }) => {
 
 // ══ APP ═══════════════════════════════════════════════════════════════════════
 const NAV = [
-  { id:"dashboard", icon:"◈",  label:"Tổng quan"  },
-  { id:"suppliers", icon:"🏭", label:"Nhà cung cấp"  },
-  { id:"products",  icon:"📦", label:"Sản phẩm"   },
-  { id:"warehouses",icon:"🏗", label:"Kho hàng" },
-  { id:"inventory", icon:"📋", label:"Tồn kho"  },
-  { id:"purchaseOrders", icon:"📥", label:"Nhập hàng" },
-  { id:"procurement", icon:"🧾", label:"Mua hàng (PR/PO)" },
-  { id:"cpr",       icon:"📝", label:"Yêu cầu KH (CPR)" },
-  { id:"organizations", icon:"🏢", label:"Tổ chức" },
-  { id:"customers", icon:"👥", label:"Khách hàng"  },
-  { id:"orders",    icon:"🛒", label:"Đơn hàng"     },
-  { id:"returns",   icon:"↩",  label:"Trả hàng" },
-  { id:"stocktake", icon:"🧮", label:"Kiểm kê" },
-  { id:"ledger",    icon:"📚", label:"Sổ kho" },
+  { id:"dashboard", icon:"◈",  label:"Tổng quan" },
+  { id:"suppliers", icon:"🏭", label:"Nhà cung cấp", group:"Danh mục" },
+  { id:"products",  icon:"📦", label:"Sản phẩm", group:"Danh mục" },
+  { id:"warehouses",icon:"🏗", label:"Kho hàng", group:"Danh mục" },
+  { id:"customers", icon:"👥", label:"Khách hàng", group:"Danh mục" },
+  { id:"organizations", icon:"🏢", label:"Tổ chức", group:"Danh mục" },
+  { id:"procurement", icon:"🧾", label:"Mua hàng (PR/PO)", group:"Mua hàng" },
+  { id:"purchaseOrders", icon:"📥", label:"Nhập hàng", group:"Mua hàng" },
+  { id:"cpr",       icon:"📝", label:"Yêu cầu KH (CPR)", group:"Bán hàng" },
+  { id:"orders",    icon:"🛒", label:"Đơn hàng", group:"Bán hàng" },
+  { id:"returns",   icon:"↩",  label:"Trả hàng", group:"Bán hàng" },
+  { id:"inventory", icon:"📋", label:"Tồn kho", group:"Kho" },
+  { id:"stocktake", icon:"🧮", label:"Kiểm kê", group:"Kho" },
+  { id:"ledger",    icon:"📚", label:"Sổ kho", group:"Kho" },
 ];
 const NAV_ORG = [
   { id:"orgDashboard", icon:"◈", label:"Tổng quan" },
@@ -4229,6 +4332,8 @@ export default function App() {
   const setPage  = useCallback((id, opts) => navigate(`/${id}`, opts), [navigate]);
   const [pendingCount, setPendingCount] = useState(0);
   const [orgContext, setOrgContext] = useState(null);
+  const [navOpen, setNavOpen] = useState(false);
+  useEffect(() => { setNavOpen(false); }, [location.pathname]);   // chuyển trang thì đóng menu trên điện thoại
 
   useEffect(() => {
     if (screen === "app" && isOrgRole(user?.role)) {
@@ -4348,7 +4453,13 @@ export default function App() {
     <>
       <ToastContainer />
       <div style={{ display:"flex", minHeight:"100vh", position:"relative", zIndex:1 }}>
-        <div style={{ width:230, background:"#FFFFFF", borderRight:"1px solid #E5E7EB", display:"flex", flexDirection:"column", position:"fixed", height:"100vh", left:0, top:0, zIndex:10 }}>
+        <div className="app-topbar">
+          <button type="button" className="btn-ghost" aria-label={navOpen ? "Đóng menu" : "Mở menu"} aria-expanded={navOpen} aria-controls="app-sidebar"
+            onClick={() => setNavOpen(o => !o)} style={{ padding:"6px 12px", fontSize:18 }}>☰</button>
+          <span style={{ fontFamily:"var(--font-head)", fontWeight:700, fontSize:16 }}>Supply<span style={{ color:"#DA251D" }}>Chain7VN</span></span>
+        </div>
+        {navOpen && <div className="app-backdrop" onClick={() => setNavOpen(false)} />}
+        <aside id="app-sidebar" className={`app-sidebar${navOpen ? " open" : ""}`} style={{ width:230, background:"#FFFFFF", borderRight:"1px solid #E5E7EB", display:"flex", flexDirection:"column", position:"fixed", height:"100vh", left:0, top:0, zIndex:10 }}>
           <div style={{ padding:"28px 22px 22px", borderBottom:"1px solid #E5E7EB" }}>
             <div style={{ display:"flex", alignItems:"center", gap:12 }}>
               <div style={{ width:40, height:40, background:"linear-gradient(135deg,#DA251D,#FFCD00)", borderRadius:12, display:"flex", alignItems:"center", justifyContent:"center", fontSize:20}}>⬡</div>
@@ -4359,26 +4470,29 @@ export default function App() {
             </div>
           </div>
           <nav aria-label="Điều hướng chính" style={{ flex:1, padding:"14px 12px", overflowY:"auto" }}>
-            <div style={{ fontSize:10, color:"var(--muted)", letterSpacing:2, padding:"0 10px", marginBottom:10 }}>ĐIỀU HƯỚNG</div>
-            {navItems.map(n => (
-              <Link key={n.id} to={`/${n.id}`} className={`nav-item ${activePage===n.id?"active":""}`}
+            {!navItems.some(n => n.group) && <div style={{ fontSize:10, color:"var(--muted)", letterSpacing:2, padding:"0 10px", marginBottom:10 }}>ĐIỀU HƯỚNG</div>}
+            {navItems.map((n, idx) => (
+              <Fragment key={n.id}>
+              {n.group && n.group !== navItems[idx - 1]?.group && <div className="nav-group">{n.group.toUpperCase()}</div>}
+              <Link to={`/${n.id}`} className={`nav-item ${activePage===n.id?"active":""}`}
                 aria-current={activePage===n.id ? "page" : undefined} style={{ textDecoration:"none" }}>
-                <span style={{ fontSize:16 }}>{n.icon}</span>
+                <span aria-hidden="true" style={{ fontSize:16 }}>{n.icon}</span>
                 <span>{n.label}</span>
                 {n.id === "orders" && pendingCount > 0 && (
                   <span style={{ marginLeft:"auto", background:"#DA251D", borderRadius:8, padding:"1px 7px", fontSize:11, color:"#fff" }}>{pendingCount}</span>
                 )}
-                {activePage===n.id && n.id !== "orders" && <span style={{ marginLeft:"auto", color:"#DA251D", fontWeight:700 }}>›</span>}
+                {activePage===n.id && n.id !== "orders" && <span aria-hidden="true" style={{ marginLeft:"auto", color:"#DA251D", fontWeight:700 }}>›</span>}
               </Link>
+              </Fragment>
             ))}
           </nav>
           <div style={{ padding:"16px 18px", borderTop:"1px solid #E5E7EB", display:"flex", alignItems:"center", gap:10 }}>
             <div style={{ width:36, height:36, background:"#DA251D", borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, flexShrink:0 }}>👤</div>
             <div style={{ minWidth:0 }}><div style={{ fontSize:14, fontWeight:600, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{displayName}</div><div style={{ fontSize:10, color:"var(--muted)", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }} title={displayEmail}>{displayRole}{orgView ? ` · ${displayOrg}` : ""}</div></div>
-            <button onClick={() => handleLogout("landing")} style={{ marginLeft:"auto", background:"#FFFFFF", border:"1px solid #FECACA", color:"#B91C1C", cursor:"pointer", borderRadius:8, width:30, height:30, fontSize:14, display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>⏻</button>
+            <button type="button" aria-label="Đăng xuất" title="Đăng xuất" onClick={() => handleLogout("landing")} style={{ marginLeft:"auto", background:"#FFFFFF", border:"1px solid #FECACA", color:"#B91C1C", cursor:"pointer", borderRadius:8, width:30, height:30, fontSize:14, display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>⏻</button>
           </div>
-        </div>
-        <div style={{ marginLeft:230, flex:1, padding:36, background:"#F5F7FA", maxWidth:"calc(100vw - 230px)", minHeight:"100vh" }}>
+        </aside>
+        <main id="main-content" className="app-main" style={{ marginLeft:230, flex:1, padding:36, background:"#F5F7FA", maxWidth:"calc(100vw - 230px)", minHeight:"100vh" }}>
           {orgView && (
             <div className="glass" style={{ padding:"14px 20px", marginBottom:20, display:"flex", flexWrap:"wrap", gap:"14px 24px", alignItems:"center", borderLeft:"3px solid #DA251D" }}>
               <div>
@@ -4395,20 +4509,10 @@ export default function App() {
             </div>
           )}
           <Page key={activePage} refreshPending={refreshPending} role={user?.role}/>
-        </div>
+        </main>
       </div>
     </>
   );
 }
 
-
-
-
-
-
-
-
-
-
-
-
+export { Modal, Label, GlassInput, askConfirm, ToastContainer };
