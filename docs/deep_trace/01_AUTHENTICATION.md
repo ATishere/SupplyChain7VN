@@ -31,7 +31,7 @@ Quy trình thực tế đơn giản:
 6. Backend verify token, đọc claim → phân quyền.
 
 Ví dụ thực tế:
-- Login `an.nguyen`/`org123456` → trả role `org_manager`, customer_id `C001`, organization_id `ORG001`, full_name `Nguyễn Văn An`, organization `{OrganizationID: "ORG001", OrganizationCode: "ABC", OrganizationName: "Công ty TNHH ABC"}`.
+- Login `an.nguyen`/`<DEMO_PASSWORD>` → trả role `org_manager`, customer_id `C001`, organization_id `ORG001`, full_name `Nguyễn Văn An`, organization `{OrganizationID: "ORG001", OrganizationCode: "ABC", OrganizationName: "Công ty TNHH ABC"}`.
 
 Module liên quan:
 - Organization (xem profile, members).

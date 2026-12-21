@@ -18,7 +18,7 @@
 
 ```json
 // Request
-{ "username": "an.nguyen", "password": "org123456" }
+{ "username": "an.nguyen", "password": "<DEMO_PASSWORD>" }
 
 // 200 Response
 {
@@ -366,7 +366,7 @@ Các endpoint này giữ nguyên shape request/response cũ; chỉ bổ sung ki�
 # Đăng nhập
 curl -X POST http://127.0.0.1:5000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"an.nguyen","password":"org123456"}'
+  -d '{"username":"an.nguyen","password":"<DEMO_PASSWORD>"}'
 
 # Tạo CPR
 curl -X POST http://127.0.0.1:5000/api/customer-purchase-requests \

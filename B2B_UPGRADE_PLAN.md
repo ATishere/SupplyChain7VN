@@ -153,7 +153,7 @@ Chi tiết request/response: `API_DOCUMENTATION.md`.
 
 `backend/seed_b2b_demo.py`:
 - Organization `ORG001` — Công ty TNHH ABC, MST `0301234567`, liên kết customer `C001`.
-- User: `an.nguyen` / `org123456` (org_manager), `binh.tran` / `org123456` (org_staff).
+- User: `an.nguyen` / `<DEMO_PASSWORD>` (org_manager), `binh.tran` / `<DEMO_PASSWORD>` (org_staff).
 - ≥3 supplier (dùng S001–S005), 3 CPR (Submitted/Approved/Converted), SO từ CPR,
   3 PR, 3 PO (Ordered, Partially_Received, Received kèm GRN), 2 Return (Pending, Received),
   1 phiên kiểm kê hoàn tất, ledger tương ứng.

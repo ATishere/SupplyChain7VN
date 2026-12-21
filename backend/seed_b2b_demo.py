@@ -11,6 +11,8 @@ Chạy:
   phiên kiểm kê và Inventory Transaction Ledger tương ứng.
 """
 
+import os
+import secrets
 import sys
 from datetime import date, datetime, timedelta
 
@@ -23,7 +25,10 @@ from dotenv import load_dotenv
 load_dotenv()
 from db import get_connection
 
-DEMO_PASSWORD = "org123456"
+# Mật khẩu demo KHÔNG được hardcode trong repo (repo có thể công khai).
+# Đặt DEMO_PASSWORD trong .env để cố định; nếu không, seed sinh mật khẩu ngẫu nhiên
+# và in ra một lần khi chạy.
+DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD") or secrets.token_urlsafe(12)
 TODAY = date.today()
 
 
@@ -672,7 +677,7 @@ def main():
         conn.commit()
         print("\nHoàn tất seed demo.")
         print("Tài khoản demo:")
-        print(f"  - an.nguyen / {DEMO_PASSWORD}  (Org_Manager, ORG001)")
+        print(f"  - an.nguyen / {DEMO_PASSWORD}  (Org_Manager, ORG001)  [mật khẩu lấy từ DEMO_PASSWORD hoặc sinh ngẫu nhiên]")
         print(f"  - binh.tran / {DEMO_PASSWORD}  (Org_Staff, ORG001)")
         print("  - admin / admin123            (Admin)")
     except Exception:

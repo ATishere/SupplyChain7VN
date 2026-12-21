@@ -4,6 +4,7 @@ Runs against the real database through the Flask test client, creates real
 documents, verifies stock + ledger behaviour, then removes everything it
 created and restores the original inventory quantities.
 """
+import os
 import sys
 from datetime import date, timedelta
 
@@ -99,14 +100,18 @@ def main():
     customer = token("C001", "customer", None, "C001")
 
     print("\n== 1. Login API trả về role + organization ==")
-    r = login("an.nguyen", "org123456")
-    body = r.get_json() or {}
-    check("login org_manager 200", r.status_code == 200, r.status_code)
-    check("login trả organization", (body.get("organization") or {}).get("OrganizationID") == "ORG001", body.get("organization"))
-    check("login trả role", body.get("role") == "org_manager", body.get("role"))
-    check("login trả customer_id", body.get("customer_id") == "C001", body.get("customer_id"))
-    r = login("binh.tran", "org123456")
-    check("login org_staff 200", r.status_code == 200, r.status_code)
+    demo_pw = os.environ.get("DEMO_PASSWORD")
+    if demo_pw:
+        r = login("an.nguyen", demo_pw)
+        body = r.get_json() or {}
+        check("login org_manager 200", r.status_code == 200, r.status_code)
+        check("login trả organization", (body.get("organization") or {}).get("OrganizationID") == "ORG001", body.get("organization"))
+        check("login trả role", body.get("role") == "org_manager", body.get("role"))
+        check("login trả customer_id", body.get("customer_id") == "C001", body.get("customer_id"))
+        r = login("binh.tran", demo_pw)
+        check("login org_staff 200", r.status_code == 200, r.status_code)
+    else:
+        print("  (bỏ qua login demo: đặt DEMO_PASSWORD trong môi trường để chạy)")
     check("login sai mật khẩu 401", login("binh.tran", "wrong-password").status_code == 401)
 
     print("\n== 2. Authorization / cách ly tổ chức ==")

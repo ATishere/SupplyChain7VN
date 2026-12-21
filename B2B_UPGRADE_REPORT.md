@@ -217,7 +217,7 @@ Sau khi chạy, script xóa toàn bộ chứng từ kiểm thử, ledger/adjustm
 | Thực thể | Số lượng | Chi tiết |
 |---|---|---|
 | Organization | 1 | `ORG001` — Công ty TNHH ABC, MST `0301234567`, liên kết customer `C001` |
-| User tổ chức | 2 | `an.nguyen` (Org_Manager), `binh.tran` (Org_Staff) — mật khẩu `org123456` |
+| User tổ chức | 2 | `an.nguyen` (Org_Manager), `binh.tran` (Org_Staff) — mật khẩu `<DEMO_PASSWORD>` |
 | Supplier | 5 | S001–S005, có Rating/OnTimeRate |
 | Product | 6 | Nhiều Category/Unit, gắn Supplier |
 | Warehouse | 4 | W001–W004 |
