@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useTableView, SortableHeader, TablePager } from "./tableView";
 import { CSVLink } from "react-csv";
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 
@@ -1570,6 +1572,7 @@ const Suppliers = () => {
   const filtered = data.filter(s => s.SupplierName.toLowerCase().includes(search.toLowerCase()) || s.SupplierID.includes(search));
   const addBtn = <button className="btn-primary" onClick={()=>{setForm(blank);setModal("add");}}>+ Thêm nhà cung cấp</button>;
 
+  const tv = useTableView(filtered, { id: r => r.SupplierID, name: r => r.SupplierName, phone: r => r.ContactNumber, loc: r => r.Location, rating: r => Number(r.Rating)||0, ontime: r => Number(r.OnTimeRate)||0 });
   return (
     <div className="fade-up">
       <PageHeader crumb="NHÀ CUNG CẤP" title="Nhà cung cấp" sub={`${data.length} nhà cung cấp đã đăng ký`} action={addBtn} />
@@ -1584,10 +1587,10 @@ const Suppliers = () => {
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Mã NCC","Tên NCC","SĐT","Địa điểm","Đánh giá","Đúng hạn","Thao tác"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Mã NCC", sort:"id" }, { label:"Tên NCC", sort:"name" }, { label:"SĐT", sort:"phone" }, { label:"Địa điểm", sort:"loc" }, { label:"Đánh giá", sort:"rating" }, { label:"Đúng hạn", sort:"ontime" }, { label:"Thao tác" }]} />
             <tbody>
-              {filtered.map(s => (
+              {tv.rows.map(s => (
                 <tr key={s.SupplierID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={s.SupplierID} /></td>
                   <td style={{ padding:"12px 16px", fontWeight:600 }}>{s.SupplierName}</td>
@@ -1604,7 +1607,8 @@ const Suppliers = () => {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
       {modal && (
@@ -1909,6 +1913,7 @@ const Inventory = () => {
   });
   const addBtn = <button className="btn-primary" onClick={()=>{setForm({...blank,ProductID:products[0]?.ProductID||"",WarehouseID:warehouses[0]?.WarehouseID||""});setModal("add");}}>+ Thêm tồn kho</button>;
 
+  const tv = useTableView(filtered, { id: r => r.InventoryID, prod: r => (products.find(p=>p.ProductID===r.ProductID)?.ProductName||r.ProductID), wh: r => (warehouses.find(w=>w.WarehouseID===r.WarehouseID)?.WarehouseName||r.WarehouseID), qty: r => Number(r.QuantityAvailable) });
   return (
     <div className="fade-up">
       <PageHeader crumb="TỒN KHO" title="Tồn kho" sub={`${data.length} bản ghi tồn kho`} action={addBtn} />
@@ -1921,10 +1926,10 @@ const Inventory = () => {
         <GlassCard style={{ padding:0 }}><EmptyState icon="📋" title={search ? 'Không có bản ghi nào khớp' : 'Chưa có bản ghi tồn kho'} sub={search ? 'Thử từ khóa khác.' : 'Thêm bản ghi tồn kho đầu tiên.'} action={search ? null : ()=>{setForm({...blank,ProductID:products[0]?.ProductID||'',WarehouseID:warehouses[0]?.WarehouseID||''});setModal('add');}} actionLabel="+ Thêm tồn kho" /></GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Mã tồn","Sản phẩm","Kho","Số lượng","Thao tác"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Mã tồn", sort:"id" }, { label:"Sản phẩm", sort:"prod" }, { label:"Kho", sort:"wh" }, { label:"Số lượng", sort:"qty" }, { label:"Thao tác" }]} />
             <tbody>
-              {filtered.map(i => {
+              {tv.rows.map(i => {
                 const prod = products.find(p=>p.ProductID===i.ProductID);
                 const wh   = warehouses.find(w=>w.WarehouseID===i.WarehouseID);
                 const c    = i.QuantityAvailable<100?"#DC2626":i.QuantityAvailable<500?"#D97706":"#16A34A";
@@ -1951,7 +1956,8 @@ const Inventory = () => {
                 );
               })}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
       {modal && (
@@ -2218,6 +2224,7 @@ const Orders = ({ refreshPending, role }) => {
     <button className="btn-teal" disabled style={{ opacity:0.5, cursor:"not-allowed" }}>Xuất Excel</button>
   );
 
+  const tv = useTableView(filtered, { id: r => r.OrderID, date: r => r.OrderDate, bill: r => Number(r.Bill), cust: r => (customers.find(c=>c.CustomerID===r.CustomerID)?.CustomerName||r.CustomerName||r.CustomerID), prod: r => (products.find(p=>p.ProductID===r.ProductID)?.ProductName||r.ProductID), status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader
@@ -2273,10 +2280,10 @@ const Orders = ({ refreshPending, role }) => {
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Mã đơn","Ngày","Số tiền","Khách hàng","Sản phẩm","Trạng thái","Thao tác"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Mã đơn", sort:"id" }, { label:"Ngày", sort:"date" }, { label:"Số tiền", sort:"bill" }, { label:"Khách hàng", sort:"cust" }, { label:"Sản phẩm", sort:"prod" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
-              {filtered.map(o => {
+              {tv.rows.map(o => {
                 const cust = customers.find(c=>c.CustomerID===o.CustomerID);
                 const prod = products.find(p=>p.ProductID===o.ProductID);
                 return (
@@ -2316,7 +2323,8 @@ const Orders = ({ refreshPending, role }) => {
                 );
               })}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
 
@@ -2476,6 +2484,7 @@ const PurchaseOrders = () => {
   const receivedValue = data.filter(po => po.Status === 'Received').reduce((a, po) => a + Number(po.TotalAmount || 0), 0);
   const addBtn = <button className="btn-primary" onClick={openAdd}>+ Tạo đơn mua</button>;
 
+  const tv = useTableView(data, { id: r => r.POID, supplier: r => r.SupplierName, qty: r => Number(r.TotalQuantity ?? r.Quantity ?? 0), received: r => Number(r.ReceivedQuantity ?? 0), amount: r => Number(r.TotalAmount), date: r => r.OrderDate, status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader
@@ -2492,10 +2501,10 @@ const PurchaseOrders = () => {
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Mã đơn","Nhà cung cấp","Mặt hàng","Tổng SL","Đã nhận","Tổng tiền","Ngày đặt","Trạng thái","Thao tác"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Mã đơn", sort:"id" }, { label:"Nhà cung cấp", sort:"supplier" }, { label:"Mặt hàng" }, { label:"Tổng SL", sort:"qty", align:"right" }, { label:"Đã nhận", sort:"received", align:"right" }, { label:"Tổng tiền", sort:"amount", align:"right" }, { label:"Ngày đặt", sort:"date" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
-              {data.map(po => {
+              {tv.rows.map(po => {
                 const total = Number(po.TotalQuantity ?? po.Quantity ?? 0);
                 const received = Number(po.ReceivedQuantity ?? 0);
                 const canReceive = ["Ordered","Sent","Partially_Received"].includes(po.Status);
@@ -2536,7 +2545,8 @@ const PurchaseOrders = () => {
                 </tr>
               );})}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
 
@@ -2702,6 +2712,7 @@ const PurchaseRequisitions = () => {
   const pendingCount = data.filter(pr => pr.Status === "Pending_Approval").length;
   const addBtn = <button className="btn-primary" onClick={openAdd}>+ Yêu cầu mua</button>;
 
+  const tv = useTableView(data, { id: r => r.PRID, qty: r => Number((r.Items||[]).reduce((a,i)=>a+Number(i.Quantity||0),0) || r.Quantity), by: r => r.RequestedBy, date: r => String(r.CreatedAt), status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader
@@ -2718,10 +2729,10 @@ const PurchaseRequisitions = () => {
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Mã yêu cầu","Mặt hàng","Tổng SL","Người yêu cầu","Ngày tạo","Trạng thái","Thao tác"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Mã yêu cầu", sort:"id" }, { label:"Mặt hàng" }, { label:"Tổng SL", sort:"qty", align:"right" }, { label:"Người yêu cầu", sort:"by" }, { label:"Ngày tạo", sort:"date" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
-              {data.map(pr => (
+              {tv.rows.map(pr => (
                 <tr key={pr.PRID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={pr.PRID} />{pr.Reason && <div style={{ fontSize:10, color:"var(--muted)", marginTop:3, maxWidth:160, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }} title={pr.Reason}>{pr.Reason}</div>}</td>
                   <td style={{ padding:"12px 16px", fontWeight:600, maxWidth:260 }}>
@@ -2749,7 +2760,8 @@ const PurchaseRequisitions = () => {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
 
@@ -2867,6 +2879,7 @@ const Returns = ({ role }) => {
 
   const pendingCount = data.filter(r => r.Status === "Pending").length;
 
+  const tv = useTableView(data, { id: r => r.ReturnID, order: r => r.OriginalOrderID, cust: r => (r.CustomerName||r.CustomerID), prod: r => r.ProductName, qty: r => Number(r.Quantity), reason: r => r.Reason, refund: r => Number(r.RefundAmount), status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader
@@ -2882,10 +2895,10 @@ const Returns = ({ role }) => {
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Mã trả","Đơn gốc","Khách hàng","Sản phẩm","SL","Lý do","Hoàn tiền","Trạng thái","Thao tác"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Mã trả", sort:"id" }, { label:"Đơn gốc", sort:"order" }, { label:"Khách hàng", sort:"cust" }, { label:"Sản phẩm", sort:"prod" }, { label:"SL", sort:"qty", align:"right" }, { label:"Lý do", sort:"reason" }, { label:"Hoàn tiền", sort:"refund", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
-              {data.map(r => (
+              {tv.rows.map(r => (
                 <tr key={r.ReturnID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={r.ReturnID} /></td>
                   <td style={{ padding:"12px 16px", color:"var(--muted)" }}>{r.OriginalOrderID}</td>
@@ -2925,7 +2938,8 @@ const Returns = ({ role }) => {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
 
@@ -3028,6 +3042,7 @@ const Stocktake = () => {
 
   const addBtn = <button className="btn-primary" onClick={openCreate}>+ Phiên kiểm kê</button>;
 
+  const tv = useTableView(data, { id: r => r.SessionID, wh: r => r.WarehouseName, items: r => Number(r.ItemCount), by: r => r.CreatedBy, date: r => String(r.CreatedAt), status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader crumb="KIỂM KÊ" title="Phiên kiểm kê" sub={`${data.length} phiên kiểm kê`} action={addBtn} />
@@ -3039,10 +3054,10 @@ const Stocktake = () => {
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Mã phiên","Kho","Số sản phẩm","Người tạo","Ngày tạo","Trạng thái","Thao tác"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Mã phiên", sort:"id" }, { label:"Kho", sort:"wh" }, { label:"Số sản phẩm", sort:"items", align:"right" }, { label:"Người tạo", sort:"by" }, { label:"Ngày tạo", sort:"date" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
-              {data.map(s => (
+              {tv.rows.map(s => (
                 <tr key={s.SessionID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={s.SessionID} /></td>
                   <td style={{ padding:"12px 16px", fontWeight:600 }}>{s.WarehouseName}</td>
@@ -3058,7 +3073,8 @@ const Stocktake = () => {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
 
@@ -3255,6 +3271,7 @@ const Ledger = () => {
   const inbound = data.filter(t => Number(t.QuantityChange) > 0).reduce((a,t) => a + Number(t.QuantityChange), 0);
   const outbound = data.filter(t => Number(t.QuantityChange) < 0).reduce((a,t) => a + Math.abs(Number(t.QuantityChange)), 0);
 
+  const tv = useTableView(data, { time: r => String(r.CreatedAt||""), type: r => (TXN_VI[r.TransactionType]||r.TransactionType), prod: r => (r.ProductName||r.ProductID), wh: r => (r.WarehouseName||r.WarehouseID), change: r => Number(r.QuantityChange), ref: r => r.ReferenceID, by: r => r.PerformedBy });
   return (
     <div className="fade-up">
       <PageHeader
@@ -3298,10 +3315,10 @@ const Ledger = () => {
         <GlassCard style={{ padding:0 }}><EmptyState icon="📚" title="Chưa có giao dịch kho" sub="Giao dịch phát sinh khi nhập hàng, bán hàng, trả hàng, kiểm kê." /></GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
-          <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <TableHeader cols={["Thời gian","Loại","Sản phẩm","Kho","Thay đổi","Trước → Sau","Tham chiếu","Người thực hiện"]} />
+          <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+            <SortableHeader view={tv} cols={[{ label:"Thời gian", sort:"time" }, { label:"Loại", sort:"type" }, { label:"Sản phẩm", sort:"prod" }, { label:"Kho", sort:"wh" }, { label:"Thay đổi", sort:"change", align:"right" }, { label:"Trước → Sau" }, { label:"Tham chiếu", sort:"ref" }, { label:"Người thực hiện", sort:"by" }]} />
             <tbody>
-              {data.map(t => {
+              {tv.rows.map(t => {
                 const change = Number(t.QuantityChange);
                 return (
                   <tr key={t.TransactionID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
@@ -3317,7 +3334,8 @@ const Ledger = () => {
                 );
               })}
             </tbody>
-          </table>
+          </table></div>
+        <TablePager view={tv} />
         </GlassCard>
       )}
     </div>
@@ -3418,6 +3436,7 @@ const Organizations = () => {
     String(o.OrganizationID || "").toLowerCase().includes(keyword) ||
     String(o.TaxCode || "").toLowerCase().includes(keyword));
 
+  const tv = useTableView(filtered, { id: r => r.OrganizationID, name: r => r.OrganizationName, tax: r => r.TaxCode, type: r => r.OrganizationType, members: r => Number(r.MemberCount||0), cpr: r => Number(r.CPRCount||0), status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader crumb="TỔ CHỨC" title="Tổ chức khách hàng" sub={`${data.length} pháp nhân kinh doanh`}
@@ -3436,10 +3455,10 @@ const Organizations = () => {
       ) : (
         <GlassCard style={{ padding: 0, overflow: "hidden" }}>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-              <TableHeader cols={["Mã","Doanh nghiệp","MST","Loại","Liên hệ","Thành viên","CPR","Trạng thái","Thao tác"]} />
+            <div style={{ overflowX:"auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <SortableHeader view={tv} cols={[{ label:"Mã", sort:"id" }, { label:"Doanh nghiệp", sort:"name" }, { label:"MST", sort:"tax" }, { label:"Loại", sort:"type" }, { label:"Liên hệ" }, { label:"Thành viên", sort:"members", align:"right" }, { label:"CPR", sort:"cpr", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
               <tbody>
-                {filtered.map(o => (
+                {tv.rows.map(o => (
                   <tr key={o.OrganizationID} className="trow" style={{ borderBottom: "1px solid #F3F4F6" }}>
                     <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}><IdBadge id={o.OrganizationID} /></td>
                     <td style={{ padding: "12px 16px", fontWeight: 600, whiteSpace: "nowrap" }}>{o.OrganizationName}</td>
@@ -3455,7 +3474,8 @@ const Organizations = () => {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
+        <TablePager view={tv} />
           </div>
         </GlassCard>
       )}
@@ -3545,8 +3565,8 @@ const CustomerRequests = () => {
     (!keyword || [r.CPRID, r.OrganizationName, r.RequestedByName].some(v => String(v || "").toLowerCase().includes(keyword)))
   );
   const pending = data.filter(r => r.Status === "Submitted").length;
-  const cols = ["Mã CPR","Ngày","Doanh nghiệp","Người tạo","Dòng hàng","Giá trị dự kiến","Trạng thái","Thao tác"];
 
+  const tv = useTableView(filtered, { id: r => r.CPRID, date: r => String(r.CreatedAt||""), org: r => r.OrganizationName, by: r => r.RequestedByName, items: r => Number(r.ItemCount||0), total: r => Number(r.TotalEstimated), status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader crumb="BÁN HÀNG" title="Yêu cầu mua của khách hàng"
@@ -3574,10 +3594,10 @@ const CustomerRequests = () => {
       ) : (
         <GlassCard style={{ padding: 0, overflow: "hidden" }}>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-              <TableHeader cols={cols} />
+            <div style={{ overflowX:"auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <SortableHeader view={tv} cols={[{ label:"Mã CPR", sort:"id" }, { label:"Ngày", sort:"date" }, { label:"Doanh nghiệp", sort:"org" }, { label:"Người tạo", sort:"by" }, { label:"Dòng hàng", sort:"items", align:"right" }, { label:"Giá trị dự kiến", sort:"total", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
               <tbody>
-                {filtered.map(r => (
+                {tv.rows.map(r => (
                   <tr key={r.CPRID} className="trow" style={{ borderBottom: "1px solid #F3F4F6" }}>
                     <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}><IdBadge id={r.CPRID} /></td>
                     <td style={{ padding: "12px 16px", color: "var(--muted)", whiteSpace: "nowrap" }}>{String(r.CreatedAt || "").slice(0, 10)}</td>
@@ -3592,7 +3612,8 @@ const CustomerRequests = () => {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
+        <TablePager view={tv} />
           </div>
         </GlassCard>
       )}
@@ -4055,6 +4076,7 @@ const OrgRequests = ({ role }) => {
   const filtered = data.filter(r => !status || r.Status === status);
   const value = data.filter(r => !["Rejected","Cancelled"].includes(r.Status)).reduce((a, r) => a + Number(r.TotalEstimated || 0), 0);
 
+  const tv = useTableView(filtered, { id: r => r.CPRID, date: r => String(r.CreatedAt||""), by: r => r.RequestedByName, items: r => Number(r.ItemCount||0), total: r => Number(r.TotalEstimated), status: r => (STATUS_VI[r.Status]||r.Status) });
   return (
     <div className="fade-up">
       <PageHeader crumb="YÊU CẦU MUA HÀNG" title="Yêu cầu mua hàng của doanh nghiệp"
@@ -4080,10 +4102,10 @@ const OrgRequests = ({ role }) => {
       ) : (
         <GlassCard style={{ padding: 0, overflow: "hidden" }}>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-              <TableHeader cols={["Mã yêu cầu","Ngày tạo","Người tạo","Dòng hàng","Giá trị dự kiến","Trạng thái","Thao tác"]} />
+            <div style={{ overflowX:"auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <SortableHeader view={tv} cols={[{ label:"Mã yêu cầu", sort:"id" }, { label:"Ngày tạo", sort:"date" }, { label:"Người tạo", sort:"by" }, { label:"Dòng hàng", sort:"items", align:"right" }, { label:"Giá trị dự kiến", sort:"total", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
               <tbody>
-                {filtered.map(r => (
+                {tv.rows.map(r => (
                   <tr key={r.CPRID} className="trow" style={{ borderBottom: "1px solid #F3F4F6" }}>
                     <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}><IdBadge id={r.CPRID} /></td>
                     <td style={{ padding: "12px 16px", color: "var(--muted)", whiteSpace: "nowrap" }}>{String(r.CreatedAt || "").slice(0, 10)}</td>
@@ -4103,7 +4125,8 @@ const OrgRequests = ({ role }) => {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
+        <TablePager view={tv} />
           </div>
         </GlassCard>
       )}
@@ -4197,7 +4220,13 @@ export default function App() {
   const initial = bootstrapAuth();
   const [screen, setScreen] = useState(initial.screen);
   const [user, setUser]         = useState(initial.user);
-  const [page, setPage]     = useState(homePageFor(initial.user?.role));
+  // Trang hiện tại lấy từ URL (HashRouter): F5 giữ nguyên trang, nút Back/Forward hoạt động,
+  // và có thể gửi link tới một trang cho người khác.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const urlPage  = location.pathname.replace(/^\/+/, "").split("/")[0];
+  const page     = urlPage || homePageFor(user?.role);
+  const setPage  = useCallback((id, opts) => navigate(`/${id}`, opts), [navigate]);
   const [pendingCount, setPendingCount] = useState(0);
   const [orgContext, setOrgContext] = useState(null);
 
@@ -4242,8 +4271,8 @@ export default function App() {
     if (screen !== "app") return;
     const role = user?.role;
     if (!isAdminRole(role) && !isOrgRole(role)) return;
-    if (!navForRole(role).some(n => n.id === page)) setPage(homePageFor(role));
-  }, [screen, page, user?.role]);
+    if (!navForRole(role).some(n => n.id === page)) setPage(homePageFor(role), { replace: true });
+  }, [screen, page, user?.role, setPage]);
 
   const refreshPending = useCallback(() => {
     apiFetch('/orders').then(orders => {
@@ -4281,7 +4310,7 @@ export default function App() {
     localStorage.removeItem("token");
     clearAuth();
     setUser(null);
-    setPage("dashboard");
+    navigate("/", { replace: true });
     setScreen("landing");
     showToast("Tài khoản chưa được gán vai trò hợp lệ.", "error");
   };
@@ -4293,7 +4322,7 @@ export default function App() {
     localStorage.removeItem("token");
     clearAuth();
     setUser(null);
-    setPage("dashboard");
+    navigate("/", { replace: true });
     setScreen(targetScreen);
   };
 
@@ -4329,17 +4358,18 @@ export default function App() {
               </div>
             </div>
           </div>
-          <nav style={{ flex:1, padding:"14px 12px", overflowY:"auto" }}>
+          <nav aria-label="Điều hướng chính" style={{ flex:1, padding:"14px 12px", overflowY:"auto" }}>
             <div style={{ fontSize:10, color:"var(--muted)", letterSpacing:2, padding:"0 10px", marginBottom:10 }}>ĐIỀU HƯỚNG</div>
             {navItems.map(n => (
-              <button key={n.id} onClick={()=>setPage(n.id)} className={`nav-item ${activePage===n.id?"active":""}`}>
+              <Link key={n.id} to={`/${n.id}`} className={`nav-item ${activePage===n.id?"active":""}`}
+                aria-current={activePage===n.id ? "page" : undefined} style={{ textDecoration:"none" }}>
                 <span style={{ fontSize:16 }}>{n.icon}</span>
                 <span>{n.label}</span>
                 {n.id === "orders" && pendingCount > 0 && (
                   <span style={{ marginLeft:"auto", background:"#DA251D", borderRadius:8, padding:"1px 7px", fontSize:11, color:"#fff" }}>{pendingCount}</span>
                 )}
                 {activePage===n.id && n.id !== "orders" && <span style={{ marginLeft:"auto", color:"#DA251D", fontWeight:700 }}>›</span>}
-              </button>
+              </Link>
             ))}
           </nav>
           <div style={{ padding:"16px 18px", borderTop:"1px solid #E5E7EB", display:"flex", alignItems:"center", gap:10 }}>
