@@ -4037,6 +4037,21 @@ const OrgRequests = ({ role }) => {
     setBusy(false);
   };
 
+  // Duyệt nội bộ: manager chuyển yêu cầu Nháp (do nhân viên tạo) sang Chờ duyệt để gửi quản trị viên.
+  const approveInternal = async (row) => {
+    if (!window.confirm(`Duyệt nội bộ và gửi yêu cầu ${row.CPRID} cho nhà cung cấp trung tâm?`)) return;
+    setBusy(true);
+    try {
+      await apiPatch(`/customer-purchase-requests/${row.CPRID}/status`, { Status: "Submitted" });
+      showToast(`Đã duyệt nội bộ ${row.CPRID}.`);
+      setDetail(null); load();
+    } catch (e) { showToast(e.message || 'Duyệt nội bộ thất bại.', 'error'); }
+    setBusy(false);
+  };
+  // Manager hủy Draft/Submitted của tổ chức; nhân viên chỉ hủy Draft do chính mình tạo (backend kiểm tra).
+  const canCancel = (r) => (role === "org_manager" && ["Draft","Submitted"].includes(r.Status)) ||
+                           (role === "org_staff" && r.Status === "Draft");
+
   const filtered = data.filter(r => !status || r.Status === status);
   const value = data.filter(r => !["Rejected","Cancelled"].includes(r.Status)).reduce((a, r) => a + Number(r.TotalEstimated || 0), 0);
 
@@ -4053,7 +4068,7 @@ const OrgRequests = ({ role }) => {
           <div style={{ flex: "0 0 200px" }}>
             <GlassSelect value={status} onChange={e=>setStatus(e.target.value)} style={{ width: "100%" }}>
               <option value="">— Tất cả trạng thái —</option>
-              {["Submitted","Approved","Rejected","Converted","Cancelled"].map(s => <option key={s} value={s}>{STATUS_VI[s] || s}</option>)}
+              {["Draft","Submitted","Approved","Rejected","Converted","Cancelled"].map(s => <option key={s} value={s}>{s === "Draft" ? "Chờ quản lý duyệt" : (STATUS_VI[s] || s)}</option>)}
             </GlassSelect>
           </div>
         </div>
@@ -4078,7 +4093,10 @@ const OrgRequests = ({ role }) => {
                     <td style={{ padding: "12px 16px" }}><StatusBadge status={r.Status} /></td>
                     <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}>
                       <button className="btn-ghost" onClick={()=>openDetail(r)} style={{ fontSize: 12, padding: "5px 12px", marginRight: 8 }}>Xem</button>
-                      {role === "org_manager" && ["Draft","Submitted"].includes(r.Status) && (
+                      {role === "org_manager" && r.Status === "Draft" && (
+                        <button className="btn-primary" disabled={busy} onClick={()=>approveInternal(r)} style={{ fontSize: 12, padding: "5px 12px", marginRight: 8 }}>Duyệt nội bộ</button>
+                      )}
+                      {canCancel(r) && (
                         <button className="btn-danger" onClick={()=>cancel(r)} style={{ fontSize: 12, padding: "5px 12px" }}>Hủy</button>
                       )}
                     </td>
@@ -4118,7 +4136,10 @@ const OrgRequests = ({ role }) => {
             </table>
           </div>
           <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-            {role === "org_manager" && ["Draft","Submitted"].includes(detail.Status) && (
+            {role === "org_manager" && detail.Status === "Draft" && (
+              <button className="btn-primary" disabled={busy} onClick={()=>approveInternal(detail)}>Duyệt nội bộ</button>
+            )}
+            {canCancel(detail) && (
               <button className="btn-danger" disabled={busy} onClick={()=>cancel(detail)}>Hủy yêu cầu</button>
             )}
             <button className="btn-ghost" onClick={()=>setDetail(null)}>Đóng</button>

@@ -39,7 +39,8 @@ thật trong luồng B2B mà sản phẩm đang phục vụ. Giữ tên gọi *B
 | Đổi mật khẩu + chính sách mật khẩu | ✅ |
 | `org_manager` chỉ quản `org_staff` | ✅ |
 | Tổ chức không tạo thẳng đơn (đúng thiết kế) | ✅ |
-| **P0 còn lại:** bước *duyệt nội bộ CPR* của `org_manager` (đúng ma trận quyền); audit cho phần ghi còn lại (danh mục, PR, tạo PO) | ⬜ |
+| Bước *duyệt nội bộ CPR* của `org_manager` (đúng ma trận quyền) | ✅ |
+| **P0 còn lại:** audit cho phần ghi còn lại (danh mục, PR, tạo PO) | ⬜ |
 | **P1:** tách role nội bộ `sales / warehouse / procurement / approver` + bảng `role_permissions` + một decorator quyền duy nhất thay ~60 lần gọi `admin_required()` | ⬜ |
 | **P1:** SoD — người tạo PR ≠ người duyệt; người tạo PO ≠ người ghi GRN; người đếm kiểm kê ≠ người duyệt chênh lệch; người duyệt hoàn tiền ≠ người nhận hàng trả | ⬜ |
 | **P1:** MFA TOTP cho admin và người duyệt; refresh token + quản lý phiên | ⬜ |

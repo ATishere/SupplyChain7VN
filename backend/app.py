@@ -1,5 +1,6 @@
 import os
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from flask import Flask, jsonify, request
@@ -225,17 +226,29 @@ def _jwt_iat_naive_utc(claims):
     return datetime.fromtimestamp(int(iat), timezone.utc).replace(tzinfo=None)
 
 
-def check_account_session(claims):
-    """Đối chiếu token với DB trên MỖI request (fail-closed).
+# Render <-> Aiven có độ trễ mạng; mỗi request thêm 1 truy vấn xác minh tài khoản. Có thể
+# cache dòng tài khoản trong N giây (ACCOUNT_CACHE_SECONDS). Đánh đổi: khóa tài khoản/đổi
+# vai trò có hiệu lực chậm tối đa N giây. Mặc định 0 = luôn kiểm tra DB (chặt nhất).
+# Cache là theo từng tiến trình (nhiều worker => mỗi worker một cache).
+ACCOUNT_CACHE_SECONDS = float(os.environ.get("ACCOUNT_CACHE_SECONDS", "0") or 0)
+_ACCOUNT_CACHE = {}
 
-    Token là bản chụp lúc đăng nhập; không kiểm tra lại thì khóa tài khoản, khóa tổ
-    chức, đổi vai trò hay đổi mật khẩu đều không có hiệu lực tới khi token hết hạn.
-    Trả về (response, status) nếu phải chặn, ngược lại None.
-    """
-    username = claims.get("sub")
-    conn = None
+
+def invalidate_account_cache(username=None):
+    if username is None:
+        _ACCOUNT_CACHE.clear()
+    else:
+        _ACCOUNT_CACHE.pop(username, None)
+
+
+def _load_account_row(username):
+    now = time.monotonic()
+    if ACCOUNT_CACHE_SECONDS > 0:
+        hit = _ACCOUNT_CACHE.get(username)
+        if hit and hit[0] > now:
+            return hit[1]
+    conn = get_connection()
     try:
-        conn = get_connection()
         cursor = conn.cursor(dictionary=True)
         cursor.execute("""
             SELECT u.Role, u.Status, u.OrganizationID, u.CustomerID, u.PasswordChangedAt,
@@ -246,12 +259,28 @@ def check_account_session(claims):
         """, (username,))
         row = cursor.fetchone()
         cursor.close()
+    finally:
+        conn.close()
+    if ACCOUNT_CACHE_SECONDS > 0 and row:
+        if len(_ACCOUNT_CACHE) > 5000:
+            _ACCOUNT_CACHE.clear()
+        _ACCOUNT_CACHE[username] = (now + ACCOUNT_CACHE_SECONDS, row)
+    return row
+
+
+def check_account_session(claims):
+    """Đối chiếu token với DB trên MỖI request (fail-closed).
+
+    Token là bản chụp lúc đăng nhập; không kiểm tra lại thì khóa tài khoản, khóa tổ
+    chức, đổi vai trò hay đổi mật khẩu đều không có hiệu lực tới khi token hết hạn.
+    Trả về (response, status) nếu phải chặn, ngược lại None.
+    """
+    username = claims.get("sub")
+    try:
+        row = _load_account_row(username)
     except Exception as e:
         app.logger.warning("Account session check failed (fail-closed): %s", str(e))
         return jsonify({"error": "Không xác minh được phiên đăng nhập", "code": 401}), 401
-    finally:
-        if conn:
-            conn.close()
 
     def deny(msg, code=401):
         return jsonify({"error": msg, "code": code}), code
@@ -778,6 +807,7 @@ def auth_change_password():
             cursor.execute("INSERT IGNORE INTO token_blacklist (jti) VALUES (%s)", (jti,))
         audit(cursor, 'PASSWORD_CHANGED', entity_type='user', entity_id=str(username)[:40])
         conn.commit()
+        invalidate_account_cache(username)
         return jsonify({'message': 'Đã đổi mật khẩu. Vui lòng đăng nhập lại.'})
     except Exception:
         conn.rollback()
@@ -1135,6 +1165,7 @@ def update_org_member(username):
         audit(cursor, 'ORG_MEMBER_UPDATED', entity_type='user', entity_id=username[:40],
               to_status=clean.get('Status'), detail='Fields: ' + ', '.join(changed_fields))
         conn.commit()
+        invalidate_account_cache(username)
         return jsonify({'message': 'Đã cập nhật thành viên'})
     except Exception:
         conn.rollback()
@@ -1261,7 +1292,7 @@ def add_customer_purchase_request():
                 conn.rollback()
                 return jsonify({'error': 'Tài khoản khách hàng chưa thuộc tổ chức doanh nghiệp', 'code': 409}), 409
 
-        total_estimated = 0.0
+        total_estimated = Decimal('0.00')
         prepared = []
         for item in items:
             cursor.execute("SELECT UnitPrice FROM product WHERE ProductID=%s", (item['ProductID'],))
@@ -1269,9 +1300,14 @@ def add_customer_purchase_request():
             if not product:
                 conn.rollback()
                 return jsonify({'error': f'Sản phẩm {item["ProductID"]} không tồn tại', 'code': 400}), 400
-            unit_price = float(product['UnitPrice'] or 0)
-            total_estimated += unit_price * item['Quantity']
+            unit_price = to_money(product['UnitPrice'] or 0, 'Đơn giá')
+            total_estimated += calc_line_bill(unit_price, item['Quantity'])
             prepared.append((item['ProductID'], item['Quantity'], unit_price))
+
+        # Duyệt nội bộ (B2B_UPGRADE_PLAN §3.2): yêu cầu do nhân viên (org_staff) tạo ở trạng thái
+        # Draft, chờ org_manager duyệt nội bộ rồi mới gửi (Submitted) cho quản trị viên trung tâm.
+        # Manager và khách lẻ chính là người có thẩm quyền nên gửi thẳng (Submitted).
+        initial_status = 'Draft' if role == 'org_staff' else 'Submitted'
 
         cprid = next_entity_id(cursor, 'CPR', 'CPR')
         requested_by_user_id = user_id_by_username(cursor, claims.get('sub'))
@@ -1280,20 +1316,24 @@ def add_customer_purchase_request():
             INSERT INTO customer_purchase_requests
                 (CPRID, OrganizationID, CustomerID, RequestedByUserID, RequestedByName,
                  Status, Note, TotalEstimated)
-            VALUES (%s, %s, %s, %s, %s, 'Submitted', %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """, (cprid, organization_id, customer_id, requested_by_user_id,
-              requested_by_name, note, round(total_estimated, 2)))
+              requested_by_name, initial_status, note, total_estimated))
         for line_no, (product_id, quantity, unit_price) in enumerate(prepared, start=1):
             cursor.execute("""
                 INSERT INTO customer_purchase_request_items
                     (CPRID, LineNo, ProductID, Quantity, UnitPrice)
                 VALUES (%s, %s, %s, %s, %s)
             """, (cprid, line_no, product_id, quantity, unit_price))
+        audit(cursor, 'CPR_CREATED', entity_type='cpr', entity_id=cprid, to_status=initial_status,
+              detail=f'Items={len(prepared)} Total={total_estimated}')
         conn.commit()
         return jsonify({
-            'message': 'Đã gửi yêu cầu mua hàng',
+            'message': ('Đã tạo yêu cầu, chờ quản lý tổ chức duyệt nội bộ' if initial_status == 'Draft'
+                        else 'Đã gửi yêu cầu mua hàng'),
             'CPRID': cprid,
-            'TotalEstimated': round(total_estimated, 2),
+            'Status': initial_status,
+            'TotalEstimated': float(total_estimated),
             'ItemCount': len(prepared),
         }), 201
     except Exception:
@@ -1340,15 +1380,15 @@ def get_customer_purchase_request(cprid):
 def update_customer_purchase_request_status(cprid):
     claims = get_jwt()
     role = claims.get('role')
-    if role not in ('admin', 'org_manager', 'customer'):
+    if role not in ('admin', 'org_manager', 'org_staff', 'customer'):
         return jsonify({'error': 'Forbidden: Không có quyền cập nhật yêu cầu mua', 'code': 403}), 403
     d = request.get_json(silent=True) or {}
     extra_fields = set(d.keys()) - {'Status', 'RejectReason'}
     if extra_fields:
         return jsonify({'error': f'Phát hiện trường không được phép (Mass Assignment): {", ".join(sorted(extra_fields))}', 'code': 400}), 400
     new_status = d.get('Status')
-    if new_status not in ('Approved', 'Rejected', 'Cancelled'):
-        return jsonify({'error': 'Trạng thái không hợp lệ (Approved/Rejected/Cancelled)', 'code': 400}), 400
+    if new_status not in ('Submitted', 'Approved', 'Rejected', 'Cancelled'):
+        return jsonify({'error': 'Trạng thái không hợp lệ (Submitted/Approved/Rejected/Cancelled)', 'code': 400}), 400
 
     conn = None
     cursor = None
@@ -1362,15 +1402,32 @@ def update_customer_purchase_request_status(cprid):
             conn.rollback()
             return jsonify({'error': 'Không tìm thấy yêu cầu mua', 'code': 404}), 404
 
-        if role != 'admin':
-            owns = (role == 'org_manager' and claims.get('organization_id') == cpr['OrganizationID']) or \
-                   (role == 'customer' and claims.get('customer_id') == cpr['CustomerID'])
+        if role == 'admin':
+            # Admin duyệt/từ chối yêu cầu đã được tổ chức gửi lên; việc "gửi" (Draft→Submitted)
+            # là duyệt nội bộ của tổ chức, admin không làm thay.
+            if new_status == 'Submitted':
+                conn.rollback()
+                return jsonify({'error': 'Forbidden: Duyệt nội bộ do quản lý tổ chức thực hiện', 'code': 403}), 403
+        else:
+            in_org = role in ORG_ROLES and claims.get('organization_id') == cpr['OrganizationID']
+            owns = in_org or (role == 'customer' and claims.get('customer_id') == cpr['CustomerID'])
             if not owns:
                 conn.rollback()
                 return jsonify({'error': 'Forbidden: Không có quyền trên yêu cầu mua này', 'code': 403}), 403
-            if new_status != 'Cancelled':
+            if role == 'org_manager':
+                if new_status not in ('Submitted', 'Cancelled'):
+                    conn.rollback()
+                    return jsonify({'error': 'Forbidden: Quản lý tổ chức chỉ duyệt nội bộ hoặc hủy yêu cầu', 'code': 403}), 403
+            elif role == 'org_staff':
+                # Nhân viên chỉ hủy Draft do CHÍNH MÌNH tạo
+                my_user_id = user_id_by_username(cursor, claims.get('sub'))
+                if (new_status != 'Cancelled' or cpr['Status'] != 'Draft'
+                        or not my_user_id or cpr.get('RequestedByUserID') != my_user_id):
+                    conn.rollback()
+                    return jsonify({'error': 'Forbidden: Nhân viên chỉ được hủy yêu cầu Nháp do chính mình tạo', 'code': 403}), 403
+            elif new_status != 'Cancelled':
                 conn.rollback()
-                return jsonify({'error': 'Forbidden: Chỉ quản lý tổ chức/khách hàng được hủy yêu cầu', 'code': 403}), 403
+                return jsonify({'error': 'Forbidden: Khách hàng chỉ được hủy yêu cầu', 'code': 403}), 403
 
         if cpr['Status'] == new_status:
             conn.commit()
@@ -1381,6 +1438,9 @@ def update_customer_purchase_request_status(cprid):
         if new_status == 'Cancelled' and cpr['Status'] not in ('Draft', 'Submitted'):
             conn.rollback()
             return jsonify({'error': 'Chỉ có thể hủy yêu cầu đang chờ duyệt', 'code': 409}), 409
+        if new_status == 'Submitted' and cpr['Status'] != 'Draft':
+            conn.rollback()
+            return jsonify({'error': 'Chỉ có thể duyệt nội bộ yêu cầu đang ở trạng thái Nháp', 'code': 409}), 409
         if new_status in ('Approved', 'Rejected') and cpr['Status'] != 'Submitted':
             conn.rollback()
             return jsonify({'error': 'Chỉ có thể duyệt yêu cầu đã gửi', 'code': 409}), 409
@@ -1389,7 +1449,9 @@ def update_customer_purchase_request_status(cprid):
         if new_status == 'Rejected' and not reject_reason:
             conn.rollback()
             return jsonify({'error': 'Cần nhập RejectReason khi từ chối', 'code': 400}), 400
-        if new_status == 'Approved':
+        if new_status == 'Submitted':
+            cursor.execute("UPDATE customer_purchase_requests SET Status='Submitted' WHERE CPRID=%s", (cprid,))
+        elif new_status == 'Approved':
             cursor.execute("""
                 UPDATE customer_purchase_requests
                 SET Status='Approved', ApprovedByName=%s, ApprovedAt=NOW(), RejectReason=NULL

@@ -56,7 +56,7 @@ Test đồng thời/khóa dòng vẫn cần chạy trên MySQL thật.
 | Chính sách mật khẩu | ✅ | Tối thiểu 10 ký tự + blocklist, không ép ký tự đặc biệt. Xem ghi chú NIST bên dưới |
 | `org_manager` không sửa/khóa manager khác | ✅ | **Mới.** Chỉ quản `org_staff`; với chính mình chỉ sửa hồ sơ |
 | Tổ chức không tạo thẳng đơn bán | ✅ | **Mới.** `POST /orders` → 403 cho `org_*`; phải qua CPR (đúng `B2B_UPGRADE_PLAN` §3.2) |
-| Bước **duyệt nội bộ CPR** của `org_manager` | 🟡 | Thiết kế có ("duyệt nội bộ") nhưng code chưa có: non-admin chỉ được `Cancelled` |
+| Bước **duyệt nội bộ CPR** của `org_manager` | ✅ | **Mới.** `org_staff` tạo → `Draft`; `org_manager` duyệt nội bộ → `Submitted`; admin duyệt → `Approved` → chuyển đơn. Nhân viên chỉ hủy `Draft` của chính mình. Giao diện `OrgRequests` có nút "Duyệt nội bộ" (chưa chạy thử trên trình duyệt) |
 | Tách role nội bộ (sales/warehouse/procurement/approver) | ⬜ | Hiện chỉ một role `admin` toàn quyền → chưa thể áp SoD thật |
 | Phân tách nhiệm vụ (SoD) | ⬜ | Phụ thuộc tách role ở trên |
 | Audit log (`audit_log`) | ✅ | **Mới.** Login/logout/đổi mật khẩu, đơn, CPR, trả hàng, PO/GRN, kho, kiểm kê, thành viên. `GET /api/audit-logs` (admin) |
@@ -66,6 +66,7 @@ Test đồng thời/khóa dòng vẫn cần chạy trên MySQL thật.
 | Token trong `localStorage` | 🟡 | Rủi ro XSS. Đổi sang cookie HttpOnly **chưa quyết định** (cần xét domain Vercel/Render, CSRF) |
 | Rate limit đúng IP sau proxy | 🟡 | Đã thêm `ProxyFix` qua `TRUST_PROXY_HOPS`. **Phải đặt `=1` trên Render**, mặc định 0 |
 | Rate limit nhiều worker | 🟡 | Mặc định `memory://`; cấu hình Redis qua `RATELIMIT_STORAGE_URI` |
+| Độ trễ do kiểm tra tài khoản mỗi request | 🟡 | Render↔Aiven thêm ~1 truy vấn/request. Tùy chọn `ACCOUNT_CACHE_SECONDS` (mặc định 0 = chặt nhất); đánh đổi: khóa tài khoản chậm tối đa chừng đó giây. **Chưa đo độ trễ thực tế** |
 
 > **NIST SP 800-63B-4**: nguồn tóm tắt cho biết ≥15 ký tự khi mật khẩu là yếu tố duy nhất, ≥8 khi
 > dùng cùng MFA; không ép ký tự đặc biệt, không đổi định kỳ, có blocklist. Mức 10 ký tự ở đây là
@@ -73,6 +74,16 @@ Test đồng thời/khóa dòng vẫn cần chạy trên MySQL thật.
 > vụ pháp lý tại Việt Nam.
 
 ## 3. Hạ tầng & vận hành
+
+**Kiến trúc triển khai:** Frontend trên **Vercel**, backend Flask trên **Render**, MySQL trên **Aiven**.
+
+| Điểm cần lưu ý | Hệ quả |
+|---|---|
+| Frontend và backend khác site | Giữ Bearer token là hợp lý; chuyển cookie HttpOnly sẽ cần `SameSite=None; Secure` + CSRF. `CORS_ORIGINS` trên Render **phải chứa đúng URL Vercel** (và `REACT_APP_API_URL` trên Vercel trỏ về Render). Domain preview của Vercel đổi theo từng deploy nên không tự được phép |
+| Render sau proxy | Đặt `TRUST_PROXY_HOPS=1`, nếu không rate limit gom mọi người dùng làm một |
+| Render gói miễn phí tự ngủ | Keep-alive qua GitHub Actions chỉ giảm chứ không loại bỏ cold start; yêu cầu đầu sau khi ngủ có thể mất vài chục giây |
+| Aiven | Backup, giới hạn số kết nối, thời gian đóng kết nối nhàn rỗi tùy gói: ❓ **chưa kiểm tra**. App tự chạy `CREATE TABLE IF NOT EXISTS audit_log` và `ALTER TABLE user ADD COLUMN` khi khởi động nên tài khoản DB cần quyền DDL; nếu thiếu chỉ ghi cảnh báo và audit/đổi mật khẩu sẽ lỗi |
+| Mỗi request mở kết nối SSL mới tới Aiven | Chi phí cao hơn kết nối tái sử dụng; connection pool vẫn là việc cần làm |
 
 | Hạng mục | Trạng thái | Ghi chú |
 |---|---|---|
