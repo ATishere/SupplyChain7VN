@@ -1113,3 +1113,30 @@ def test_invariants_after_stage2(env):
     assert_reservations_clean(env)
     assert sql(env, "SELECT * FROM v_over_shipped") == []
     assert sql(env, "SELECT * FROM v_sod_violations") == []
+
+
+# ── Phase 3.0: chặn mặc định và cách ly dữ liệu giữa các khách ─────────────
+def test_access_default_deny_and_isolation(env):
+    """Khách A không đọc/đổi được chứng từ của khách B; tài khoản bị khóa mất quyền ngay với token cũ."""
+    a = _new_org(env, "Cách ly A", TaxCode="0900000031")
+    b = _new_org(env, "Cách ly B", TaxCode="0900000032")
+    assert _new_user(env, "iso.a", "org_manager", CustomerID=a).status_code == 201
+    assert _new_user(env, "iso.b", "org_manager", CustomerID=b).status_code == 201
+    _as(env, "iso_a", "iso.a")
+    _as(env, "iso_b", "iso.b")
+    r = call(env, "admin", "post", "/api/orders",
+             json={"CustomerID": b, "ProductID": "P-T1", "Quantity": 1, "OrderDate": "2026-12-22"})
+    assert r.status_code == 201, r.get_json()
+    other = r.get_json()["OrderID"]
+    mine = [o["OrderID"] for o in call(env, "iso_a", "get", "/api/orders").get_json()]
+    assert other not in mine
+    assert call(env, "iso_b", "get", f"/api/orders/{other}").status_code == 200   # chủ đơn vẫn xem được
+    assert call(env, "iso_a", "get", f"/api/orders/{other}").status_code == 404
+    assert call(env, "iso_a", "get", f"/api/orders/{other}/promise").status_code in (403, 404)
+    r = call(env, "iso_a", "patch", f"/api/orders/{other}/status", json={"Status": "Cancelled"})
+    assert r.status_code == 403
+    for path in ("/api/suppliers", "/api/purchase-orders", "/api/admin/users", "/api/customers"):
+        assert call(env, "iso_a", "get", path).status_code == 403, path
+    assert call(env, "admin", "put", "/api/admin/users/iso.a", json={"Status": "Inactive"}).status_code == 200
+    assert call(env, "iso_a", "get", "/api/orders").status_code == 401
+    assert login(env, "iso.a", PW1).status_code == 403

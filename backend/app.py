@@ -15,6 +15,7 @@ import bcrypt
 import mysql.connector
 from mysql.connector import IntegrityError, errorcode
 from db import get_connection
+import access
 import supply
 from core_utils import (
     to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
@@ -300,6 +301,8 @@ def check_account_session(claims):
     token_role = claims.get("role")
     if row.get("Role") != token_role:
         return deny("Phiên đăng nhập đã lỗi thời (vai trò thay đổi). Vui lòng đăng nhập lại")
+    if token_role not in access.KNOWN_ROLES:       # loại tài khoản chưa được hỗ trợ
+        return deny("Forbidden: Vai trò không được phép truy cập", 403)
     if token_role in ORG_ROLES:
         if not row.get("OrganizationID") or row.get("OrganizationID") != claims.get("organization_id"):
             return deny("Phiên đăng nhập đã lỗi thời (tổ chức thay đổi). Vui lòng đăng nhập lại")
@@ -349,7 +352,14 @@ def require_jwt():
     except Exception as e:
         app.logger.warning("JWT verification failed (fail-closed): %s", str(e))
         return jsonify({"error": "Unauthorized: Token thiếu, hết hạn hoặc không hợp lệ", "code": 401}), 401
-    return check_account_session(get_jwt())
+    claims = get_jwt()
+    denied = check_account_session(claims)
+    if denied:
+        return denied
+    # Chặn mặc định theo endpoint (access.py). URL không khớp route nào => để Flask trả 404/405.
+    if request.endpoint and not access.is_allowed(request.endpoint, claims.get("role")):
+        return jsonify({"error": "Forbidden: Bạn không có quyền thực hiện thao tác này", "code": 403}), 403
+    return None
 
 def _valid_scalar(value):
     if value is None or isinstance(value, bool):
@@ -430,7 +440,9 @@ def claims_customer_code(claims):
     """Mã khách hàng (v2: tổ chức chính là customer) của người đang đăng nhập; admin => None."""
     if claims.get('role') in ORG_ROLES:
         return claims.get('organization_id')
-    return claims.get('customer_id')
+    if claims.get('role') == 'customer':
+        return claims.get('customer_id')
+    return None
 
 
 def _audit_actor(actor=None, role=None, org=None):
@@ -729,6 +741,10 @@ def auth_login():
                              detail='Tài khoản bị vô hiệu hóa', success=False, actor=username, role=u.get('Role'))
             return jsonify({'error': 'Tài khoản đã bị vô hiệu hóa', 'code': 403}), 403
 
+        if u['Role'] not in access.KNOWN_ROLES:
+            audit_standalone('LOGIN_BLOCKED', entity_type='user', entity_id=username[:40],
+                             detail='Vai trò không được hỗ trợ', success=False, actor=username, role=u.get('Role'))
+            return jsonify({'error': 'Loại tài khoản này chưa được phép đăng nhập', 'code': 403}), 403
         if u['Role'] == 'customer' and (u.get('CustomerStatus') or 'Active') != 'Active':
             audit_standalone('LOGIN_BLOCKED', entity_type='user', entity_id=username[:40],
                              detail='Khách hàng ngừng hoạt động', success=False, actor=username, role=u.get('Role'))
