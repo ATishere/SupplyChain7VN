@@ -58,8 +58,37 @@ jwt = JWTManager(app)
 # ══════════════════════════════════════════════════════
 _BLACKLISTED_JTIS = set()
 
-# Precompute a constant dummy bcrypt hash with cost factor 12 to eliminate Timing Attack side-channels
-DUMMY_BCRYPT_HASH = bcrypt.hashpw(b"chainsync_timing_attack_mitigation_secret", bcrypt.gensalt(12)).decode('utf-8')
+def _bcrypt_rounds():
+    """Cost factor của bcrypt (OWASP: tối thiểu 10). Mặc định 12; có thể đặt BCRYPT_ROUNDS khi chạy
+    trên CPU yếu (Render free ~0,1 vCPU: cost 12 mất ~3 giây mỗi lần đăng nhập)."""
+    try:
+        return max(10, min(int(os.environ.get("BCRYPT_ROUNDS", "12")), 14))
+    except ValueError:
+        return 12
+
+BCRYPT_ROUNDS = _bcrypt_rounds()
+
+# Hash giả cùng cost factor với hash thật để chống Timing Attack
+DUMMY_BCRYPT_HASH = bcrypt.hashpw(b"chainsync_timing_attack_mitigation_secret", bcrypt.gensalt(BCRYPT_ROUNDS)).decode('utf-8')
+
+
+def _rehash_if_needed(user_id, password, stored_hash):
+    """Sau khi đăng nhập đúng, nếu hash cũ khác cost hiện hành thì băm lại. Lỗi ở đây không được làm hỏng đăng nhập."""
+    try:
+        parts = (stored_hash or "").split("$")
+        if len(parts) < 4 or int(parts[2]) == BCRYPT_ROUNDS:
+            return
+        new_hash = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt(BCRYPT_ROUNDS)).decode('utf-8')
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (new_hash, user_id))
+            conn.commit()
+            cur.close()
+        finally:
+            conn.close()
+    except Exception as e:
+        app.logger.warning("Rehash mật khẩu thất bại (bỏ qua): %s", str(e))
 
 @jwt.token_in_blocklist_loader
 def check_if_token_revoked(jwt_header, jwt_payload: dict) -> bool:
@@ -122,7 +151,9 @@ CORS_ORIGINS = [
     for origin in raw_origins.split(",")
     if origin.strip() and origin.strip() != "*"
 ]
-CORS(app, resources={r"/api/*": {"origins": CORS_ORIGINS, "supports_credentials": True}})
+# max_age: cho trình duyệt nhớ kết quả preflight 1 giờ (Chrome tối đa 2 giờ). Không có nó, mặc định chỉ 5 giây
+# và gần như mỗi lệnh gọi API có header Authorization đều kèm thêm một request OPTIONS.
+CORS(app, resources={r"/api/*": {"origins": CORS_ORIGINS, "supports_credentials": True, "max_age": 3600}})
 
 # ══════════════════════════════════════════════════════
 #  GLOBAL ERROR HANDLERS — always return JSON, never HTML or DB internals
@@ -578,6 +609,7 @@ def auth_login():
                              detail='Tài khoản bị vô hiệu hóa', success=False, actor=username, role=u.get('Role'))
             return jsonify({'error': 'Tài khoản đã bị vô hiệu hóa', 'code': 403}), 403
 
+        _rehash_if_needed(u['UserID'], password, u['PasswordHash'])
         is_org_role = u['Role'] in ORG_ROLES
         customer_code = u.get('CustomerCode')
         org = None
@@ -679,6 +711,7 @@ def auth_customer_login():
                              detail='Tài khoản bị vô hiệu hóa (cổng khách lẻ)', success=False,
                              actor=u.get('Username'), role='customer')
             return jsonify({'error': 'Tài khoản đã bị vô hiệu hóa', 'code': 403}), 403
+        _rehash_if_needed(u['UserID'], password, u['PasswordHash'])
         cursor.execute(f"SELECT {CUSTOMER_COLS} FROM customer c WHERE c.code=%s", (u['CustomerCode'],))
         cust = cursor.fetchone()
         cursor.close()
@@ -745,7 +778,7 @@ def auth_change_password():
             audit_standalone('PASSWORD_CHANGE_FAILED', entity_type='user', entity_id=str(username)[:40],
                              detail='Sai mật khẩu hiện tại', success=False)
             return jsonify({'error': 'Mật khẩu hiện tại không đúng', 'code': 403}), 403
-        new_hash = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8')
+        new_hash = bcrypt.hashpw(new_password.encode('utf-8'), bcrypt.gensalt(BCRYPT_ROUNDS)).decode('utf-8')
         cursor.execute(
             "UPDATE app_user SET password_hash=%s, password_changed_at=UTC_TIMESTAMP() WHERE username=%s",
             (new_hash, username),
@@ -1044,7 +1077,7 @@ def add_org_member():
         cursor.execute("SELECT 1 FROM app_user WHERE username=%s", (username,))
         if cursor.fetchone():
             return jsonify({'error': 'Username đã tồn tại', 'code': 409}), 409
-        password_hash = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8')
+        password_hash = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt(BCRYPT_ROUNDS)).decode('utf-8')
         cursor.execute("""
             INSERT INTO app_user (username, password_hash, account_type, role_code, customer_id,
                                   full_name, position_title, email, status)
@@ -1119,7 +1152,7 @@ def update_org_member(username):
                 conn.rollback()
                 return jsonify({'error': policy_err, 'code': 400}), 400
             sets.append("password_hash=%s")
-            params.append(bcrypt.hashpw(str(clean['Password']).encode('utf-8'), bcrypt.gensalt(12)).decode('utf-8'))
+            params.append(bcrypt.hashpw(str(clean['Password']).encode('utf-8'), bcrypt.gensalt(BCRYPT_ROUNDS)).decode('utf-8'))
             sets.append("password_changed_at=UTC_TIMESTAMP()")
         if not sets:
             conn.rollback()
