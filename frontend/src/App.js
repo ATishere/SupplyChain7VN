@@ -226,7 +226,7 @@ const Dashboard = () => {
   const totalRevenue = T.Revenue !== undefined ? T.Revenue : totalBill;
   const pendingWorkflow = (T.PendingPR || 0) + (T.PendingCPR || 0) + (T.PendingReturns || 0) + (T.OpenPOs || 0);
 
-  const pieColors = ["#a32b23","#EFC03A","#F7D575","#F0A040","#B0524A"];
+  const pieColors = ["#C81E1E","#2563EB","#0891B2","#7C3AED","#64748B"];
   // Inventory VALUE per category comes from the API; never repeat product names
   const fallbackCatValue = {};
   inv.forEach(i => {
@@ -352,8 +352,8 @@ const Dashboard = () => {
               <XAxis dataKey="name" tick={{fontSize:10, fill:"#6B7280"}} />
               <YAxis tick={{fontSize:10, fill:"#6B7280"}} />
               <Tooltip content={<CustomTooltip />} />
-              <Bar dataKey="used"     name="Tồn kho"    fill="#EFC03A" radius={[4,4,0,0]} />
-              <Bar dataKey="capacity" name="Sức chứa" fill="rgba(224,87,76,0.45)" radius={[4,4,0,0]} />
+              <Bar dataKey="used"     name="Tồn kho"    fill="#2563EB" radius={[4,4,0,0]} />
+              <Bar dataKey="capacity" name="Sức chứa" fill="#CBD5E1" radius={[4,4,0,0]} />
             </BarChart>
           </ResponsiveContainer>
         </GlassCard>

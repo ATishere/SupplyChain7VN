@@ -249,6 +249,11 @@ select.cs-input option {
 .recharts-cartesian-grid-vertical line { stroke: var(--border) !important; }
 .recharts-text { fill: var(--text-muted) !important; font-family: var(--font-body) !important; font-size: 11px !important; }
 
+/* Recharts: con trỏ tooltip nhạt (mặc định là ô xám #ccc đè lên biểu đồ), bỏ viền focus đen quanh cột/lát */
+.recharts-tooltip-cursor { fill: var(--surface-hover) !important; fill-opacity: 0.6; stroke: none !important; }
+.recharts-wrapper:focus, .recharts-wrapper *:focus, .recharts-wrapper *:focus-visible { outline: none !important; }
+.recharts-surface:focus-visible { outline: none; }
+
 /* Accessibility: Focus Visible (WCAG 2.4.7 & 2.4.11) */
 :focus-visible {
   outline: 2px solid var(--ring);
@@ -261,6 +266,23 @@ select.cs-input option {
 }
 
 /* App Shell Layout */
+/* Thu gọn thanh menu (desktop) */
+.app-sidebar, .app-main { transition: width 0.18s ease, margin-left 0.18s ease, max-width 0.18s ease; }
+.sidebar-toggle { display: inline-flex; }
+@media (min-width: 901px) {
+  .app-collapsed .app-sidebar { width: 68px; }
+  .app-collapsed .app-main { margin-left: 68px; max-width: calc(100vw - 68px); }
+  .app-collapsed .nav-label, .app-collapsed .nav-group, .app-collapsed .brand-text,
+  .app-collapsed .user-meta, .app-collapsed .nav-badge-text, .app-collapsed .nav-chevron,
+  .app-collapsed .sidebar-theme { display: none !important; }
+  .app-collapsed .nav-item { justify-content: center; padding: 8px 0; border-left-color: transparent; }
+  .app-collapsed .nav-item.active { box-shadow: inset 3px 0 0 var(--primary); }
+  .app-collapsed .sidebar-head { justify-content: center !important; padding: 18px 8px !important; }
+  .app-collapsed .sidebar-foot { flex-direction: column; padding: 12px 8px !important; }
+  .app-collapsed .sidebar-foot .btn-danger { margin-left: 0 !important; }
+}
+@media (max-width: 900px) { .sidebar-toggle { display: none; } }
+
 .app-topbar, .app-backdrop { display: none; }
 .app-sidebar {
   width: 244px;

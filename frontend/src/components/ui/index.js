@@ -13,14 +13,12 @@ export const Button = ({ variant = "primary", className = "", type = "button", c
 
 export const GlassCard = ({ children, style: s = {}, gradient }) => (
   <div className="glass" style={{ padding: 24, position: "relative", overflow: "hidden", ...s }}>
-    {gradient && <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 3, background: gradient.split(",")[0], borderRadius: "12px 12px 0 0" }} />}
     {children}
   </div>
 );
 
 export const Card3D = ({ children, style: s = {}, gradient }) => (
   <div className="glass card-3d" style={{ padding: 24, position: "relative", overflow: "hidden", ...s }}>
-    {gradient && <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 3, background: gradient.split(",")[0], borderRadius: "12px 12px 0 0" }} />}
     {children}
   </div>
 );
