@@ -54,9 +54,9 @@ export const ROLE_VI = {
 export const TXN_VI = {
   GoodsReceipt: "Nhập hàng (GRN)",
   SalesIssue: "Xuất bán",
-  CustomerReturn: "Khách trả hàng",
+  SalesReturn: "Khách trả hàng",
   ManualAdjustment: "Điều chỉnh tay",
   StocktakeAdjustment: "Điều chỉnh kiểm kê",
   OpeningBalance: "Tồn đầu kỳ",
-  OrderCancel: "Hoàn kho do hủy đơn",
+  IssueReversal: "Hoàn kho do hủy đơn",
 };

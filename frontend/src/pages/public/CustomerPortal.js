@@ -4,9 +4,11 @@ import { CUSTOMER_KEY, setAuth } from "../../auth/auth";
 import { fmtVnd, catVi, unitVi } from "../../utils/format";
 import {
   GlassCard, GlassInput, Label, ProfileRow, IdBadge,
-  Modal, StatusBadge, EmptyState, SkeletonRow, SkeletonCard,
+  StatusBadge, EmptyState, SkeletonRow, SkeletonCard,
   TableHeader, ColdStartBanner, askConfirm, showToast,
 } from "../../components/ui";
+import { ReturnModal } from "../../components/orders/ReturnModal";
+import { productSummary } from "../../utils/orders";
 
 export const CustomerPortal = ({ onBack }) => {
   const restoredCustomer = (() => {
@@ -33,8 +35,6 @@ export const CustomerPortal = ({ onBack }) => {
   const [returns, setReturns] = useState([]);
   const [loadingReturns, setLoadingReturns] = useState(false);
   const [returnTarget, setReturnTarget] = useState(null);
-  const [returnForm, setReturnForm] = useState({ Quantity: 1, Reason: "" });
-  const [submittingReturn, setSubmittingReturn] = useState(false);
   const inFlightRef = useRef(new Set());
 
   const handleLogin = async () => {
@@ -78,7 +78,7 @@ export const CustomerPortal = ({ onBack }) => {
     Promise.all([apiFetch("/orders"), apiFetch("/products")]).then(([orders, prods]) => {
       const mine = orders.filter(o => o.CustomerID === (cid || customer?.CustomerID));
       const enriched = mine.map(o => ({ ...o, productName: prods.find(p => p.ProductID === o.ProductID)?.ProductName || o.ProductID }));
-      setMyOrders(enriched.reverse());
+      setMyOrders(enriched);
       setLoadingOrders(false);
     }).catch(e => { showToast(e.message || "Không tải được đơn hàng.", "error"); setLoadingOrders(false); });
   };
@@ -167,36 +167,6 @@ export const CustomerPortal = ({ onBack }) => {
       showToast(e.message || "Không hủy được đơn hàng.", "error");
     }
     setCancelling(null);
-  };
-
-  const openReturn = (order) => {
-    setReturnTarget(order);
-    setReturnForm({ Quantity: 1, Reason: "" });
-  };
-
-  const submitReturn = async () => {
-    const quantity = parseInt(returnForm.Quantity, 10);
-    if (!quantity || quantity < 1) { showToast("Số lượng trả hàng phải lớn hơn 0.", "error"); return; }
-    if (quantity > Number(returnTarget.Quantity || 1)) {
-      showToast(`Đơn hàng chỉ có ${returnTarget.Quantity} sản phẩm.`, "error");
-      return;
-    }
-    if (!returnForm.Reason.trim()) { showToast("Vui lòng nhập lý do trả hàng.", "error"); return; }
-    setSubmittingReturn(true);
-    try {
-      const res = await apiPost("/returns", {
-        OriginalOrderID: returnTarget.OrderID,
-        Quantity: quantity,
-        Reason: returnForm.Reason.trim(),
-      });
-      showToast(`Đã gửi yêu cầu trả hàng ${res.ReturnID}.`);
-      setReturnTarget(null);
-      loadReturns();
-      setTab("returns");
-    } catch (e) {
-      showToast(e.message || "Gửi yêu cầu trả hàng thất bại.", "error");
-    }
-    setSubmittingReturn(false);
   };
 
   if (step === "login") {
@@ -374,7 +344,7 @@ export const CustomerPortal = ({ onBack }) => {
                       {myOrders.map(o => (
                         <tr key={o.OrderID} className="trow" style={{ borderBottom: "1px solid var(--border)" }}>
                           <td style={{ padding: "12px 16px" }}><IdBadge id={o.OrderID} /></td>
-                          <td style={{ padding: "12px 16px", fontWeight: 600 }}>{o.productName}{o.Quantity > 1 ? ` × ${o.Quantity}` : ""}</td>
+                          <td style={{ padding: "12px 16px", fontWeight: 600 }}>{productSummary(o.productName, o)}</td>
                           <td style={{ padding: "12px 16px", color: "var(--text-muted)" }}>{o.OrderDate}</td>
                           <td className="tabular-nums" style={{ padding: "12px 16px", fontWeight: 700 }}>{fmtVnd(o.Bill)}</td>
                           <td style={{ padding: "12px 16px" }}><StatusBadge status={o.Status} /></td>
@@ -383,8 +353,8 @@ export const CustomerPortal = ({ onBack }) => {
                               <button type="button" className="btn-danger" onClick={() => cancelOrder(o)} disabled={cancelling === o.OrderID} style={{ padding: "5px 12px", fontSize: 12 }}>
                                 {cancelling === o.OrderID ? "Đang hủy..." : "Hủy đơn"}
                               </button>
-                            ) : o.Status === "Accepted" ? (
-                              <button type="button" className="btn-ghost" onClick={() => openReturn(o)} style={{ padding: "5px 12px", fontSize: 12 }}>
+                            ) : o.Status === "Completed" ? (
+                              <button type="button" className="btn-ghost" onClick={() => setReturnTarget(o)} style={{ padding: "5px 12px", fontSize: 12 }}>
                                 Trả hàng
                               </button>
                             ) : (
@@ -409,7 +379,7 @@ export const CustomerPortal = ({ onBack }) => {
               </GlassCard>
             ) : returns.length === 0 ? (
               <GlassCard style={{ padding: 0 }}>
-                <EmptyState icon="↩" title="Chưa có yêu cầu trả hàng" sub="Bạn có thể gửi yêu cầu trả hàng từ đơn đã được duyệt trong tab Đơn hàng." action={() => setTab("orders")} actionLabel="Xem đơn hàng →" />
+                <EmptyState icon="↩" title="Chưa có yêu cầu trả hàng" sub="Bạn có thể gửi yêu cầu trả hàng từ đơn đã hoàn tất trong tab Đơn hàng." action={() => setTab("orders")} actionLabel="Xem đơn hàng →" />
               </GlassCard>
             ) : (
               <GlassCard style={{ padding: 0, overflow: "hidden" }}>
@@ -468,27 +438,11 @@ export const CustomerPortal = ({ onBack }) => {
       </main>
 
       {returnTarget && (
-        <Modal title={`Yêu cầu trả hàng · ${returnTarget.OrderID}`} onClose={() => setReturnTarget(null)}>
-          <div style={{ display: "grid", gap: 14 }}>
-            <div style={{ background: "var(--surface-subtle)", border: "1px solid var(--border)", borderRadius: 10, padding: "10px 14px", fontSize: 13, color: "var(--text-secondary)" }}>
-              {returnTarget.productName} · Đã mua {returnTarget.Quantity} sản phẩm
-            </div>
-            <div>
-              <Label>SỐ LƯỢNG TRẢ</Label>
-              <GlassInput type="number" min={1} max={returnTarget.Quantity} value={returnForm.Quantity} onChange={e => setReturnForm({ ...returnForm, Quantity: e.target.value })} />
-            </div>
-            <div>
-              <Label>LÝ DO TRẢ HÀNG</Label>
-              <GlassInput value={returnForm.Reason} onChange={e => setReturnForm({ ...returnForm, Reason: e.target.value })} placeholder="VD: Sản phẩm bị lỗi, giao sai mẫu..." />
-            </div>
-            <div style={{ display: "flex", gap: 10, marginTop: 4 }}>
-              <button type="button" className="btn-primary" onClick={submitReturn} disabled={submittingReturn}>
-                {submittingReturn ? "Đang gửi..." : "Gửi yêu cầu"}
-              </button>
-              <button type="button" className="btn-ghost" onClick={() => setReturnTarget(null)}>Hủy</button>
-            </div>
-          </div>
-        </Modal>
+        <ReturnModal
+          order={returnTarget}
+          onClose={() => setReturnTarget(null)}
+          onSubmitted={() => { setReturnTarget(null); loadReturns(); setTab("returns"); }}
+        />
       )}
     </div>
   );

@@ -1,5 +1,6 @@
 import os
 import re
+import unicodedata
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -445,19 +446,28 @@ def parse_iso_date(value, field_name='ngày'):
 
 # ── Mã chứng từ ────────────────────────────────────────────────────────────
 def next_code(cursor, doc_type, prefix):
-    """Mã chứng từ tuần tự theo loại + năm: ORD-2026-000123. UPDATE lấy row lock nên an toàn
-    khi nhiều request đồng thời; phải gọi trong CÙNG transaction với INSERT chứng từ."""
+    """Mã chứng từ tuần tự theo loại + năm: ORD-2026-000123. Một câu upsert duy nhất lấy luôn
+    khóa độc quyền (INSERT IGNORE rồi UPDATE sẽ nâng khóa chia sẻ => deadlock khi đồng thời);
+    phải gọi trong CÙNG transaction với INSERT chứng từ."""
     year = date.today().year
     cursor.execute(
-        "INSERT IGNORE INTO doc_sequence (doc_type, doc_year, next_value) VALUES (%s, %s, 0)",
-        (doc_type, year),
-    )
-    cursor.execute(
-        "UPDATE doc_sequence SET next_value = LAST_INSERT_ID(next_value + 1) WHERE doc_type=%s AND doc_year=%s",
+        "INSERT INTO doc_sequence (doc_type, doc_year, next_value) VALUES (%s, %s, LAST_INSERT_ID(1)) "
+        "ON DUPLICATE KEY UPDATE next_value = LAST_INSERT_ID(next_value + 1)",
         (doc_type, year),
     )
     cursor.execute("SELECT LAST_INSERT_ID() AS n")
     return "%s-%d-%06d" % (prefix, year, int(cursor.fetchone()['n']))
+
+
+def is_system_code(code, prefix):
+    """Mã do người dùng nhập có dạng mã hệ thống (PREFIX-YYYY-số) không. Cấm để không chiếm
+    trước số của next_code. NFKC + strip vì collation coi ký tự toàn chiều/khoảng trắng cuối là trùng."""
+    text = unicodedata.normalize('NFKC', str(code)).strip()
+    return re.fullmatch(rf'{prefix}-\d{{4}}-\d+', text, re.IGNORECASE) is not None
+
+
+def reserved_code_response(field, prefix):
+    return jsonify({'error': f'{field} dạng {prefix}-YYYY-số dành riêng cho mã hệ thống tự sinh', 'code': 400}), 400
 
 
 # ── Tra mã công khai -> khóa nội bộ ────────────────────────────────────────
@@ -892,6 +902,9 @@ def add_organization():
     if status not in ('Active', 'Inactive'):
         return jsonify({'error': 'Status không hợp lệ', 'code': 400}), 400
     link_code = str(clean.get('CustomerID') or '').strip() or None
+    manual_code = str(clean.get('OrganizationID') or clean.get('OrganizationCode') or '').strip()[:30]
+    if not link_code and is_system_code(manual_code, 'ORG'):
+        return reserved_code_response('OrganizationID', 'ORG')
 
     conn = None
     cursor = None
@@ -913,8 +926,7 @@ def add_organization():
                   clean.get('RepresentativePhone'), clean.get('RepresentativeEmail'), status, link_code))
             org_id = link_code
         else:
-            org_id = (str(clean.get('OrganizationID') or clean.get('OrganizationCode') or '').strip()[:30]
-                      or next_code(cursor, 'ORG', 'ORG'))
+            org_id = manual_code or next_code(cursor, 'ORG', 'ORG')
             cursor.execute("""
                 INSERT INTO customer (code, name, customer_type, tax_code, address, representative_name,
                                       representative_phone, representative_email, status)
@@ -2280,6 +2292,9 @@ def add_customer():
     customer_type = d.get('CustomerType', 'Individual')
     if customer_type not in ('Business', 'Individual'):
         return jsonify({'error': 'CustomerType không hợp lệ', 'code': 400}), 400
+    # Khách hàng và tổ chức chung cột customer.code nên mã ORG tự sinh cũng phải được giữ chỗ
+    if is_system_code(d.get('CustomerID') or '', 'ORG'):
+        return reserved_code_response('CustomerID', 'ORG')
     conn = get_connection()
     cursor = conn.cursor()
     try:
@@ -2318,12 +2333,16 @@ def update_customer(cid):
                 return jsonify({'error': err_msg, 'code': 400}), 400
             if 'CustomerID' in clean and clean['CustomerID'] != cid:
                 return jsonify({'error': 'Không được phép thay đổi mã CustomerID', 'code': 400}), 400
-            for req_field in ('CustomerName', 'ContactNumber', 'Address'):
+            # Tổ chức tạo qua /api/organizations có thể chưa có SĐT/địa chỉ: chỉ khách lẻ mới bắt buộc
+            required = ['CustomerName']
+            if clean.get('CustomerType', 'Individual') != 'Business':
+                required += ['ContactNumber', 'Address']
+            for req_field in required:
                 if not clean.get(req_field):
                     return jsonify({'error': f'Thiếu trường bắt buộc: {req_field}', 'code': 400}), 400
             customer_name = clean['CustomerName']
-            contact_number = clean['ContactNumber']
-            address = clean['Address']
+            contact_number = clean.get('ContactNumber') or None
+            address = clean.get('Address') or None
             tax_code = clean.get('TaxCode') or None
             customer_type = clean.get('CustomerType', 'Individual')
             if customer_type not in ('Business', 'Individual'):
@@ -2436,6 +2455,50 @@ def get_orders():
     cursor.close(); conn.close()
     return jsonify(json_safe(data))
 
+@app.route('/api/orders/<oid>', methods=['GET'])
+@limiter.limit("120 per minute")
+def get_order(oid):
+    claims = get_jwt()
+    role = claims.get("role")
+    where, params = " WHERE o.code=%s", [oid]
+    if role != "admin":
+        code = claims_customer_code(claims)
+        if role in ORG_ROLES and not code:
+            return jsonify({'error': 'Tài khoản chưa thuộc tổ chức nào', 'code': 403}), 403
+        # Đơn của khách/tổ chức khác trả 404 như không tồn tại
+        where += " AND cu.code=%s"
+        params.append(code)
+    conn = get_connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute(ORDER_SELECT + where, tuple(params))
+        order = cursor.fetchone()
+        if not order:
+            return jsonify({'error': 'Không tìm thấy đơn hàng', 'code': 404}), 404
+        cursor.execute("""
+            SELECT i.line_no AS LineNo, p.sku AS ProductID, p.name AS ProductName, u.code AS Unit,
+                   i.quantity AS Quantity, i.unit_price AS UnitPrice, i.vat_rate AS VatRate,
+                   i.line_net AS LineAmount, i.vat_amount AS VatAmount,
+                   (SELECT COALESCE(SUM(ri.quantity), 0)
+                      FROM sales_return_item ri JOIN sales_return r ON r.id = ri.return_id
+                     WHERE ri.order_item_id = i.id
+                       AND r.status IN ('Pending','Approved','Received')) AS ReturnedQuantity
+            FROM sales_order_item i
+            JOIN sales_order o ON o.id = i.order_id
+            JOIN product p ON p.id = i.product_id
+            JOIN unit_of_measure u ON u.id = p.uom_id
+            WHERE o.code=%s
+            ORDER BY i.line_no
+        """, (oid,))
+        items = cursor.fetchall()
+        for item in items:
+            item['ReturnedQuantity'] = int(item['ReturnedQuantity'])  # SUM trả Decimal
+        order['Items'] = items
+        return jsonify(json_safe(order))
+    finally:
+        cursor.close()
+        conn.close()
+
 @app.route('/api/orders', methods=['POST'])
 @limiter.limit("10 per minute")
 def add_order():
@@ -2521,6 +2584,8 @@ def add_order():
         client_code = (clean.get('OrderID') or '').strip() if role == "admin" else ''
         if client_code and not re.fullmatch(r'[A-Za-z0-9._-]{1,30}', client_code):
             return jsonify({'error': 'OrderID chỉ gồm chữ, số, ., _, - (tối đa 30 ký tự)', 'code': 400}), 400
+        if is_system_code(client_code, 'ORD'):
+            return reserved_code_response('OrderID', 'ORD')
         order_code = client_code or next_code(cursor, 'SO', 'ORD')
 
         created_by = user_id_by_username(cursor, claims.get('sub'))
@@ -3986,7 +4051,7 @@ def create_stocktake_session():
         conn = get_connection()
         conn.start_transaction()
         cursor = conn.cursor(dictionary=True)
-        warehouse_pk = id_of(cursor, 'warehouse', warehouse_code)
+        warehouse_pk = id_of(cursor, 'warehouse', warehouse_code, lock=True)
         if not warehouse_pk:
             conn.rollback()
             return jsonify({'error': 'Kho không tồn tại', 'code': 400}), 400
@@ -3995,7 +4060,18 @@ def create_stocktake_session():
         if not rows:
             conn.rollback()
             return jsonify({'error': 'Kho chưa có bản ghi tồn kho để kiểm kê', 'code': 400}), 400
+        # Cấp mã trước: khóa doc_sequence tuần tự hóa việc tạo phiên (kể cả khác kho), nên câu
+        # kiểm tra phiên mở bên dưới không deadlock gap lock. Bị từ chối thì rollback trả lại số.
         session_code = next_code(cursor, 'ST', 'ST')
+        cursor.execute("""
+            SELECT code FROM stocktake_session WHERE warehouse_id=%s AND status<>'Completed'
+            LIMIT 1 FOR UPDATE
+        """, (warehouse_pk,))
+        open_session = cursor.fetchone()
+        if open_session:
+            conn.rollback()
+            return jsonify({'error': f'Kho đang có phiên kiểm kê chưa hoàn tất: {open_session["code"]}',
+                            'code': 409}), 409
         cursor.execute("""
             INSERT INTO stocktake_session (code, warehouse_id, status, created_by_user_id)
             VALUES (%s, %s, 'Draft', %s)
@@ -4064,7 +4140,7 @@ def update_stocktake_items(sid):
         conn = get_connection()
         conn.start_transaction()
         cursor = conn.cursor(dictionary=True)
-        cursor.execute("SELECT id, status FROM stocktake_session WHERE code=%s FOR UPDATE", (sid,))
+        cursor.execute("SELECT id, status, warehouse_id FROM stocktake_session WHERE code=%s FOR UPDATE", (sid,))
         session = cursor.fetchone()
         if not session:
             conn.rollback()
@@ -4091,16 +4167,25 @@ def update_stocktake_items(sid):
                 conn.rollback()
                 return jsonify({'error': 'Số lượng thực tế không được âm', 'code': 400}), 400
             cursor.execute("""
-                UPDATE stocktake_item i JOIN product p ON p.id = i.product_id
-                SET i.counted_qty=%s WHERE i.session_id=%s AND p.sku=%s
-            """, (actual_quantity, session['id'], product_id))
-            cursor.execute("""
-                SELECT 1 FROM stocktake_item i JOIN product p ON p.id = i.product_id
-                WHERE i.session_id=%s AND p.sku=%s
+                SELECT i.product_id, i.counted_qty FROM stocktake_item i JOIN product p ON p.id = i.product_id
+                WHERE i.session_id=%s AND p.sku=%s FOR UPDATE
             """, (session['id'], product_id))
-            if not cursor.fetchone():
+            line = cursor.fetchone()
+            if not line:
                 conn.rollback()
                 return jsonify({'error': f'Sản phẩm {product_id} không thuộc phiên kiểm kê', 'code': 400}), 400
+            # Giao diện gửi lại mọi dòng đã nhập mỗi lần lưu: số đếm không đổi thì giữ nguyên mốc
+            # system_qty, nếu không biến động sau lúc đếm sẽ bị ghi đè khi hoàn tất.
+            if line['counted_qty'] is None or int(line['counted_qty']) != actual_quantity:
+                cursor.execute("""
+                    SELECT on_hand FROM stock_balance WHERE warehouse_id=%s AND product_id=%s FOR UPDATE
+                """, (session['warehouse_id'], line['product_id']))
+                balance = cursor.fetchone()
+                cursor.execute("""
+                    UPDATE stocktake_item SET counted_qty=%s, system_qty=%s
+                    WHERE session_id=%s AND product_id=%s
+                """, (actual_quantity, int(balance['on_hand']) if balance else 0,
+                      session['id'], line['product_id']))
             updated += 1
 
         if session['status'] == 'Draft':
@@ -4149,11 +4234,11 @@ def complete_stocktake_session(sid):
         adjusted = 0
         skipped = 0
         for item in items:
-            actual = item['counted_qty']
-            if actual is None:
-                actual = int(item['system_qty'])
-            actual = int(actual)
-            if actual == int(item['system_qty']):
+            if item['counted_qty'] is None:
+                continue
+            # Chênh lệch tại thời điểm đếm, cộng vào tồn hiện tại để giữ biến động phát sinh sau đó
+            delta = int(item['counted_qty']) - int(item['system_qty'])
+            if not delta:
                 continue
             cursor.execute("""
                 SELECT on_hand FROM stock_balance WHERE product_id=%s AND warehouse_id=%s FOR UPDATE
@@ -4162,11 +4247,9 @@ def complete_stocktake_session(sid):
             if not balance:
                 skipped += 1
                 continue
-            delta = actual - int(balance['on_hand'])
-            if delta:
-                stock_change(cursor, item['product_id'], session['warehouse_id'], delta, 'StocktakeAdjustment',
-                             'Stocktake', session['id'], 'Điều chỉnh theo kiểm kê', user_id)
-                adjusted += 1
+            stock_change(cursor, item['product_id'], session['warehouse_id'], delta, 'StocktakeAdjustment',
+                         'Stocktake', session['id'], 'Điều chỉnh theo kiểm kê', user_id)
+            adjusted += 1
 
         cursor.execute("""
             UPDATE stocktake_session SET status='Completed', completed_by_user_id=%s, completed_at=NOW() WHERE id=%s

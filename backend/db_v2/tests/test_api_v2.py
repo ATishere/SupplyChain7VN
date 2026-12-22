@@ -10,6 +10,7 @@ Chỉ dùng trên DB THỬ: file này GHI dữ liệu và không dọn lại.
 import os
 import secrets
 import sys
+import threading
 
 import pytest
 
@@ -350,3 +351,141 @@ def test_database_invariants_after_workflows(env):
     orphan = sql(env, """SELECT m.id FROM stock_movement m WHERE m.reference_type='GoodsReceipt'
                          AND NOT EXISTS (SELECT 1 FROM goods_receipt g WHERE g.id=m.reference_id)""")
     assert orphan == []
+
+
+# ── 8. Hồi quy giai đoạn 0 (K01, K02, K05, K06) ──────────────────────────────
+@pytest.mark.parametrize("threads,rounds", [(2, 20), (5, 15)])
+def test_concurrent_document_creation(env, threads, rounds):
+    def order():
+        return env["client"].application.test_client().post(
+            "/api/orders", headers=hdr(env, "admin"),
+            json={"OrderDate": "2026-02-01", "ProductID": "P-T1", "Quantity": 1, "CustomerID": "ORG-T1"})
+
+    def cpr():
+        return env["client"].application.test_client().post(
+            "/api/customer-purchase-requests", headers=hdr(env, "org"),
+            json={"Items": [{"ProductID": "P-T1", "Quantity": 1}]})
+
+    for make, key in ((order, "OrderID"), (cpr, "CPRID")):
+        codes, failures = [], []
+        for _ in range(rounds):
+            barrier = threading.Barrier(threads)
+
+            def run():
+                barrier.wait()
+                r = make()
+                if r.status_code == 201:
+                    codes.append(r.get_json()[key])
+                else:
+                    failures.append((r.status_code, r.get_json()))
+
+            workers = [threading.Thread(target=run) for _ in range(threads)]
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join()
+        print(f"{key}: {threads} luồng x {rounds} vòng, {len(codes)} thành công, {len(failures)} lỗi")
+        assert failures == []
+        assert len(set(codes)) == threads * rounds
+
+
+def test_system_shaped_manual_codes_rejected(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    order = {"OrderDate": "2026-02-02", "ProductID": "P-T1", "CustomerID": "ORG-T1"}
+    assert c("post", "/api/orders", json={**order, "OrderID": "ord-2099-000001"}).status_code == 400
+    assert c("post", "/api/organizations",
+             json={"OrganizationName": "X", "OrganizationID": "ORG-2099-000001"}).status_code == 400
+    assert c("post", "/api/customers", json={"CustomerID": "ORG-2099-000002", "CustomerName": "X",
+                                             "ContactNumber": "1", "Address": "a"}).status_code == 400
+    assert c("post", "/api/orders", json={**order, "OrderID": "MANUAL-1"}).status_code == 201
+
+
+def test_stocktake_keeps_movements_after_counting(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    assert c("post", "/api/warehouses", json={"WarehouseID": "W-K5", "WarehouseName": "Kho K5", "Location": "HN",
+                                              "Capacity": 100}).status_code == 201
+    inv = {}
+    for pid in ("P-T1", "P-T2"):
+        r = c("post", "/api/inventory", json={"ProductID": pid, "WarehouseID": "W-K5", "QuantityAvailable": 10})
+        assert r.status_code == 201
+        inv[pid] = r.get_json()["InventoryID"]
+
+    def on_hand(pid):
+        return next(i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()
+                    if i["ProductID"] == pid and i["WarehouseID"] == "W-K5")
+
+    def set_stock(pid, qty):
+        assert c("post", "/api/inventory/adjust",
+                 json={"InventoryID": inv[pid], "NewQuantity": qty, "Reason": "Xuất kho"}).status_code == 200
+
+    def new_session():
+        r = c("post", "/api/stocktake-sessions", json={"WarehouseID": "W-K5"})
+        assert r.status_code == 201, r.get_json()
+        return r.get_json()["SessionID"]
+
+    def count(sid, qty):
+        assert c("patch", f"/api/stocktake-sessions/{sid}/items",
+                 json={"Items": [{"ProductID": "P-T1", "ActualQuantity": qty}]}).status_code == 200
+
+    sid = new_session()
+    assert c("post", "/api/stocktake-sessions", json={"WarehouseID": "W-K5"}).status_code == 409
+    count(sid, 9)
+    set_stock("P-T1", 5)
+    set_stock("P-T2", 3)                 # dòng không đếm
+    count(sid, 9)                        # lưu lại cùng số (giao diện gửi lại mọi dòng) không đổi mốc
+    assert c("patch", f"/api/stocktake-sessions/{sid}/complete").status_code == 200
+    assert on_hand("P-T1") == 4 and on_hand("P-T2") == 3
+
+    # mốc lấy lúc lưu số đếm, không phải lúc tạo phiên
+    sid = new_session()
+    set_stock("P-T1", 10)
+    count(sid, 8)
+    assert c("patch", f"/api/stocktake-sessions/{sid}/complete").status_code == 200
+    assert on_hand("P-T1") == 8
+
+    # kết quả âm => 409, không đổi gì
+    sid = new_session()
+    count(sid, 0)
+    set_stock("P-T1", 2)
+    assert c("patch", f"/api/stocktake-sessions/{sid}/complete").status_code == 409
+    assert on_hand("P-T1") == 2
+    assert c("get", f"/api/stocktake-sessions/{sid}").get_json()["Status"] == "In_Progress"
+
+
+def test_order_detail(env):
+    order = env["state"]["order"]
+    listed = next(o for o in call(env, "org", "get", "/api/orders").get_json() if o["OrderID"] == order)
+    r = call(env, "org", "get", f"/api/orders/{order}")
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    items = body.pop("Items")
+    assert body == listed and body["InvoiceNumber"]
+    assert set(items[0]) == {"LineNo", "ProductID", "ProductName", "Unit", "Quantity", "UnitPrice", "VatRate",
+                             "LineAmount", "VatAmount", "ReturnedQuantity"}
+    assert [(i["ProductID"], i["Quantity"], i["LineAmount"], i["VatAmount"], i["ReturnedQuantity"]) for i in items] \
+        == [("P-T1", 12, 1200000.0, 120000.0, 2), ("P-T2", 5, 250000.0, 25000.0, 0)]
+    assert call(env, "admin", "get", f"/api/orders/{order}").status_code == 200
+    assert call(env, "admin", "get", "/api/orders/KHONG-CO").status_code == 404
+
+    # tổ chức khác không thấy
+    assert call(env, "admin", "post", "/api/customers",
+                json={"CustomerID": "C-OTHER", "CustomerName": "Khác", "ContactNumber": "1",
+                      "Address": "a"}).status_code == 201
+    other = call(env, "admin", "post", "/api/orders",
+                 json={"OrderDate": "2026-02-03", "ProductID": "P-T1", "CustomerID": "C-OTHER"}).get_json()["OrderID"]
+    assert call(env, "org", "get", f"/api/orders/{other}").status_code == 404
+    assert env["client"].get(f"/api/orders/{order}").status_code == 401
+
+
+def test_invariants_after_stage0(env):
+    assert sql(env, "SELECT * FROM v_stock_reconciliation WHERE drift <> 0") == []
+
+
+def test_edit_organization_customer_without_phone(env):
+    """Tổ chức tạo qua /api/organizations không có SĐT vẫn sửa được; khách lẻ vẫn bắt buộc SĐT."""
+    assert call(env, "admin", "post", "/api/organizations",
+                json={"OrganizationID": "ORG-NOPHONE", "OrganizationName": "Không SĐT"}).status_code == 201
+    body = {"CustomerName": "Đổi tên", "ContactNumber": "", "Address": "", "CustomerType": "Business"}
+    assert call(env, "admin", "put", "/api/customers/ORG-NOPHONE", json=body).status_code == 200
+    body["CustomerType"] = "Individual"
+    assert call(env, "admin", "put", "/api/customers/ORG-NOPHONE", json=body).status_code == 400
