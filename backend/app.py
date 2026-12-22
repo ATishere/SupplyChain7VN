@@ -151,7 +151,9 @@ CORS_ORIGINS = [
     for origin in raw_origins.split(",")
     if origin.strip() and origin.strip() != "*"
 ]
-CORS(app, resources={r"/api/*": {"origins": CORS_ORIGINS, "supports_credentials": True}})
+# max_age: cho trình duyệt nhớ kết quả preflight 1 giờ (Chrome tối đa 2 giờ). Không có nó, mặc định chỉ 5 giây
+# và gần như mỗi lệnh gọi API có header Authorization đều kèm thêm một request OPTIONS.
+CORS(app, resources={r"/api/*": {"origins": CORS_ORIGINS, "supports_credentials": True, "max_age": 3600}})
 
 # ══════════════════════════════════════════════════════
 #  GLOBAL ERROR HANDLERS — always return JSON, never HTML or DB internals
