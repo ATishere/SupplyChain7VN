@@ -464,7 +464,7 @@ const Suppliers = () => {
   const tv = useTableView(filtered, { id: r => r.SupplierID, name: r => r.SupplierName, phone: r => r.ContactNumber, loc: r => r.Location, rating: r => Number(r.Rating)||0, ontime: r => Number(r.OnTimeRate)||0 });
   return (
     <div className="fade-up">
-      <PageHeader crumb="NHÀ CUNG CẤP" title="Nhà cung cấp" sub={`${data.length} nhà cung cấp đã đăng ký`} action={addBtn} />
+      <PageHeader crumb="NHÀ CUNG CẤP" title="Nhà cung cấp" sub={loading ? "Đang tải dữ liệu…" : `${data.length} nhà cung cấp đã đăng ký`} action={addBtn} />
       <GlassCard style={{ marginBottom:16, padding:16 }}>
         <GlassInput placeholder="Tìm theo tên hoặc mã..." value={search} onChange={e=>setSearch(e.target.value)} />
       </GlassCard>

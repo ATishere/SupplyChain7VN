@@ -50,30 +50,22 @@ export const AppShell = ({
         {navOpen && <div className="app-backdrop" onClick={() => setNavOpen(false)} />}
 
         <aside id="app-sidebar" className={`app-sidebar${navOpen ? " open" : ""}`}>
-          <div className="sidebar-head" style={{ padding: "22px 18px 18px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div className="sidebar-head" style={{ padding: "20px 12px 16px 14px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <div style={{ width: 38, height: 38, background: "linear-gradient(135deg, var(--primary), #FFCD00)", borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, color: "#FFFFFF" }} aria-hidden="true">⬡</div>
               <div className="brand-text">
-                <div style={{ fontFamily: "var(--font-head)", fontSize: 17, fontWeight: 700 }}>
+                <div style={{ fontFamily: "var(--font-head)", fontSize: 16, fontWeight: 700, whiteSpace: "nowrap" }}>
                   Supply<span style={{ color: "var(--primary)" }}>Chain7VN</span>
                 </div>
                 <div style={{ fontSize: 10, color: "var(--text-muted)", letterSpacing: 1.4 }}>ERP &amp; WMS</div>
               </div>
             </div>
-            <div style={{ display: "flex", gap: 4 }}>
-              <button type="button" className="btn-ghost sidebar-theme" onClick={toggleTheme}
-                aria-label={theme === "dark" ? "Chuyển giao diện sáng" : "Chuyển giao diện tối"}
-                title={theme === "dark" ? "Giao diện sáng" : "Giao diện tối"}
-                style={{ padding: "4px 8px", minHeight: 30, fontSize: 13 }}>
-                {theme === "dark" ? "☀️" : "🌙"}
-              </button>
-              <button type="button" className="btn-ghost sidebar-toggle" onClick={() => setCollapsed(c => !c)}
-                aria-label={collapsed ? "Mở rộng thanh menu" : "Thu gọn thanh menu"} aria-expanded={!collapsed}
-                title={collapsed ? "Mở rộng menu" : "Thu gọn menu"}
-                style={{ padding: "4px 8px", minHeight: 30, fontSize: 14, alignItems: "center" }}>
-                <Icon name="panel" size={16} />
-              </button>
-            </div>
+            <button type="button" className="btn-ghost sidebar-toggle" onClick={() => setCollapsed(c => !c)}
+              aria-label={collapsed ? "Mở rộng thanh menu" : "Thu gọn thanh menu"} aria-expanded={!collapsed}
+              title={collapsed ? "Mở rộng menu" : "Thu gọn menu"}
+              style={{ padding: "4px 8px", minHeight: 30, alignItems: "center", flexShrink: 0 }}>
+              <Icon name="panel" size={16} />
+            </button>
           </div>
 
           <nav aria-label="Điều hướng chính" style={{ flex: 1, padding: "12px 10px", overflowY: "auto" }}>
@@ -108,8 +100,14 @@ export const AppShell = ({
                 {displayRole}{orgView ? ` · ${displayOrg}` : ""}
               </div>
             </div>
+            <button type="button" className="btn-ghost" onClick={toggleTheme}
+              aria-label={theme === "dark" ? "Chuyển giao diện sáng" : "Chuyển giao diện tối"}
+              title={theme === "dark" ? "Giao diện sáng" : "Giao diện tối"}
+              style={{ marginLeft: "auto", width: 32, height: 32, padding: 0, flexShrink: 0, fontSize: 14 }}>
+              {theme === "dark" ? "☀️" : "🌙"}
+            </button>
             <button type="button" aria-label="Đăng xuất" title="Đăng xuất" onClick={onLogout} className="btn-danger"
-              style={{ marginLeft: "auto", width: 32, height: 32, padding: 0, flexShrink: 0 }}>
+              style={{ width: 32, height: 32, padding: 0, flexShrink: 0 }}>
               <Icon name="logout" size={16} />
             </button>
           </div>
