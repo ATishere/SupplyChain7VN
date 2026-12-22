@@ -13,7 +13,7 @@ PW="$(python -c 'import secrets;print(secrets.token_hex(8))')"   # mật khẩu 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 case "$IMAGE" in
   mysql*) docker run -d --name "$NAME" -e MYSQL_ROOT_PASSWORD="$PW" -p "127.0.0.1:$PORT:3306" "$IMAGE" \
-            --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null; CLI=mysql ;;
+            --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --default-authentication-plugin=mysql_native_password >/dev/null; CLI=mysql ;;
   *)      docker run -d --name "$NAME" -e MARIADB_ROOT_PASSWORD="$PW" -p "127.0.0.1:$PORT:3306" "$IMAGE" \
             --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null; CLI=mariadb ;;
 esac

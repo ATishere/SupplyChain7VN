@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     Detail VARCHAR(500) DEFAULT NULL, IPAddress VARCHAR(45) DEFAULT NULL,
     Success TINYINT(1) NOT NULL DEFAULT 1
 );
-ALTER TABLE `user` ADD COLUMN IF NOT EXISTS PasswordChangedAt DATETIME NULL;
+ALTER TABLE `user` ADD COLUMN PasswordChangedAt DATETIME NULL;
 ALTER TABLE return_orders MODIFY RefundStatus VARCHAR(20) NOT NULL DEFAULT 'None';
 
 -- v1 chỉ kiểm tra status cũ: nới CHECK để chứa trạng thái v1 thật (Sent, Completed...) đã có từ migration_b2b_v1.

@@ -159,7 +159,7 @@ Bộ test FakeDB cũ (`pytest backend/tests`) khớp chuỗi SQL v2 và chạy k
   - PO "Sent" hiển thị là `Ordered` + `sent_at`; "Completed" ứng với `Received`.
   - Chưa ép "người duyệt ≠ người lập" ở tầng ứng dụng; chỉ phát hiện sau bằng `v_sod_violations`.
 - **`smoke_test_b2b.py` đã bỏ**: nó xóa chứng từ để dọn dẹp, trái với sổ kho/hóa đơn chỉ-ghi-thêm. `test_api_v2.py` thay thế, chạy trên DB thử dùng một lần.
-- **Chưa thử trên MySQL 8.** Đã chỉ dùng cú pháp chung (không trigger/DELIMITER/thủ tục) và chạy thật trên MariaDB 10.11, nhưng khác biệt nhỏ (mã lỗi CHECK 3819 vs 4025, hành vi cột sinh) chỉ chắc chắn sau khi chạy `run_check.sh mysql:8.0`.
+- **Đã chạy thật trên MySQL 8.0 và MariaDB 10.11** (container dùng một lần): 39 test schema/di trú, 7 test API, seed + đối soát đều qua trên cả hai. Container thử đặt `mysql_native_password` vì app tắt TLS khi test; trên Aiven có TLS nên không cần. Chưa thử trên đúng phiên bản minor của Aiven.
 - **Dữ liệu thử là dữ liệu giả lập** (fixture) — chưa chạy trên bản sao dữ liệu Aiven thật; các bất thường thật có thể khác. Migration thất bại thì ROLLBACK nên an toàn, nhưng có thể cần chỉnh.
 - Chưa có: công nợ phải trả (hóa đơn nhà cung cấp, khớp 3 bên), chuyển kho, lô/hạn dùng, bảng giá theo khách, đa tiền tệ, phân quyền chi tiết bằng bảng quyền (hiện `role` mới chỉ 4 vai trò). Lược đồ đã chừa chỗ (FK, `role.account_type`, `reserved`, `payment`) nhưng chưa dựng.
 - Sổ kho/`audit_log` chỉ-ghi-thêm phụ thuộc quyền DB (mục 4), chưa cấu hình.
