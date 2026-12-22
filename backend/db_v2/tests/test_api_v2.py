@@ -1,0 +1,352 @@
+"""
+Kiểm thử TÍCH HỢP API Flask trên DB v2 THẬT (MariaDB/MySQL): đi qua toàn bộ vòng đời nghiệp vụ
+bằng test client rồi đối chiếu các view "thanh tra" của schema.
+
+Chạy: bash db_v2/tests/run_api_check.sh   (dựng container, nạp schema_v2.sql, chạy file này)
+Không có SC7_TEST_DB_HOST => bỏ qua toàn bộ. Phải chạy TÁCH khỏi `backend/tests` (bộ đó vá
+get_connection bằng FakeDB), vì vậy run_api_check.sh chỉ chạy đúng file này.
+Chỉ dùng trên DB THỬ: file này GHI dữ liệu và không dọn lại.
+"""
+import os
+import secrets
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("SC7_TEST_DB_HOST"),
+    reason="Đặt SC7_TEST_DB_HOST/PORT/USER/PASSWORD để chạy test API trên DB thật",
+)
+
+if os.environ.get("SC7_TEST_DB_HOST"):
+    # Phải đặt TRƯỚC khi import app (app đọc env lúc import)
+    os.environ.update({
+        "JWT_SECRET_KEY": "api-test-secret-key-api-test-secret-key-0123456789",
+        "DB_HOST": os.environ["SC7_TEST_DB_HOST"],
+        "DB_PORT": os.environ.get("SC7_TEST_DB_PORT", "3306"),
+        "DB_USER": os.environ.get("SC7_TEST_DB_USER", "root"),
+        "DB_PASSWORD": os.environ.get("SC7_TEST_DB_PASSWORD", ""),
+        "DB_NAME": "supplychain7vn",
+        "DB_SSL_DISABLED": "1",
+        "CORS_ORIGINS": "http://localhost:3000",
+    })
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+import bcrypt  # noqa: E402
+
+ADMIN_PW = "Adm1n-" + secrets.token_hex(6)       # mật khẩu ngẫu nhiên, chỉ sống trong lần chạy test
+ORG_PW = "Org1-" + secrets.token_hex(6)
+
+
+@pytest.fixture(scope="module")
+def env():
+    import app as app_module
+    from db import get_connection
+    app_module.limiter.enabled = False
+    app_module.app.config["TESTING"] = True
+
+    conn = get_connection()
+    cur = conn.cursor()
+    hash_admin = bcrypt.hashpw(ADMIN_PW.encode(), bcrypt.gensalt(4)).decode()
+    hash_org = bcrypt.hashpw(ORG_PW.encode(), bcrypt.gensalt(4)).decode()
+    cur.execute("INSERT INTO app_user (username, password_hash, account_type, role_code, full_name) "
+                "VALUES ('admin', %s, 'internal', 'admin', 'Quản trị')", (hash_admin,))
+    cur.execute("INSERT INTO customer (code, name, customer_type, tax_code, address, phone, status) "
+                "VALUES ('ORG-T1', 'Công ty Thử Nghiệm', 'Business', '0101010101', 'Hà Nội', '0900000001', 'Active')")
+    org_pk = cur.lastrowid
+    cur.execute("INSERT INTO app_user (username, password_hash, account_type, role_code, customer_id, full_name) "
+                "VALUES ('org.manager', %s, 'customer', 'org_manager', %s, 'Quản lý tổ chức')", (hash_org, org_pk))
+    conn.commit()
+    cur.close()
+    conn.close()
+    return {"client": app_module.app.test_client(), "state": {}, "get_connection": get_connection}
+
+
+def sql(env, query, params=()):
+    conn = env["get_connection"]()
+    cur = conn.cursor(dictionary=True)
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    conn.commit()
+    cur.close()
+    conn.close()
+    return rows
+
+
+def login(env, username, password):
+    r = env["client"].post("/api/auth/login", json={"username": username, "password": password})
+    return r
+
+
+def hdr(env, who):
+    return {"Authorization": f"Bearer {env['state'][who]}"}
+
+
+def call(env, who, method, path, **kw):
+    return getattr(env["client"], method)(path, headers=hdr(env, who), **kw)
+
+
+# ── 1. Đăng nhập ───────────────────────────────────────────────────────────
+def test_login_flows(env):
+    assert login(env, "admin", "sai-mat-khau").status_code == 401
+    assert login(env, "khong.ton.tai", "x").status_code == 401
+    r = login(env, "admin", ADMIN_PW)
+    assert r.status_code == 200 and r.get_json()["role"] == "admin"
+    env["state"]["admin"] = r.get_json()["access_token"]
+    r = login(env, "org.manager", ORG_PW)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["organization_id"] == "ORG-T1" and body["organization"]["OrganizationName"] == "Công ty Thử Nghiệm"
+    env["state"]["org"] = body["access_token"]
+    me = call(env, "org", "get", "/api/auth/me").get_json()
+    assert me["Role"] == "org_manager" and me["OrganizationID"] == "ORG-T1"
+    assert env["client"].get("/api/products").status_code == 401        # không token => chặn
+
+
+# ── 2. Danh mục + kho ──────────────────────────────────────────────────────
+def test_master_data_and_inventory(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    assert c("post", "/api/suppliers", json={"SupplierID": "S-T1", "SupplierName": "NCC Thử", "ContactNumber": "0911",
+                                             "Location": "HCM", "Email": "ncc@example.test", "Rating": 4}).status_code == 201
+    assert c("post", "/api/warehouses", json={"WarehouseID": "W-T1", "WarehouseName": "Kho 1", "Location": "HN",
+                                              "Capacity": 1000}).status_code == 201
+    assert c("post", "/api/warehouses", json={"WarehouseID": "W-T2", "WarehouseName": "Kho 2", "Location": "ĐN",
+                                              "Capacity": 500}).status_code == 201
+    r = c("post", "/api/products", json={"ProductID": "P-T1", "ProductName": "Sản phẩm 1", "Category": "Điện tử",
+                                         "UnitPrice": 100000, "SupplierID": "S-T1", "Unit": "Cái"})
+    assert r.status_code == 201
+    assert c("post", "/api/products", json={"ProductID": "P-T2", "ProductName": "Sản phẩm 2", "Category": "Điện tử",
+                                            "UnitPrice": 50000, "SupplierID": "S-T1"}).status_code == 201
+    products = {p["ProductID"]: p for p in c("get", "/api/products").get_json()}
+    assert products["P-T1"]["SupplierID"] == "S-T1" and products["P-T1"]["Category"] == "Điện tử"
+    assert float(products["P-T1"]["UnitPrice"]) == 100000.0
+    # trùng mã => 4xx, không phải 500
+    assert c("post", "/api/suppliers", json={"SupplierID": "S-T1", "SupplierName": "x", "ContactNumber": "1",
+                                             "Location": "y"}).status_code in (400, 409)
+    # tồn đầu kỳ qua API => có dòng OpeningBalance trong sổ kho
+    r = c("post", "/api/inventory", json={"ProductID": "P-T1", "WarehouseID": "W-T1", "QuantityAvailable": 10})
+    assert r.status_code == 201
+    inv_id = r.get_json()["InventoryID"]
+    assert c("post", "/api/inventory", json={"ProductID": "P-T1", "WarehouseID": "W-T1"}).status_code == 409
+    # điều chỉnh thủ công qua API => ManualAdjustment
+    r = c("post", "/api/inventory/adjust", json={"InventoryID": inv_id, "NewQuantity": 4, "Reason": "Kiểm kê"})
+    assert r.status_code == 200 and r.get_json()["OldQuantity"] == 10
+    assert c("post", "/api/inventory/adjust", json={"InventoryID": inv_id, "NewQuantity": 5, "Reason": "bậy"}).status_code == 400
+    assert c("post", "/api/inventory/adjust", json={"InventoryID": inv_id, "NewQuantity": -1, "Reason": "Kiểm kê"}).status_code == 400
+    # khách/tổ chức không được ghi danh mục
+    assert call(env, "org", "post", "/api/products", json={}).status_code == 403
+    tx = c("get", "/api/inventory/transactions?product_id=P-T1").get_json()
+    assert {t["TransactionType"] for t in tx} == {"OpeningBalance", "ManualAdjustment"}
+    # đưa tồn về 0 để các bước sau bắt đầu từ trạng thái rõ ràng
+    assert c("post", "/api/inventory/adjust", json={"InventoryID": inv_id, "NewQuantity": 0, "Reason": "Kiểm kê"}).status_code == 200
+    env["state"]["inv_id"] = inv_id
+
+
+# ── 3. Mua hàng: PR -> PO -> GRN (nhận từng phần) ─────────────────────────
+def test_procurement_cycle(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    r = c("post", "/api/purchase-requisitions", json={"Items": [{"ProductID": "P-T1", "Quantity": 30},
+                                                                {"ProductID": "P-T2", "Quantity": 20}],
+                                                      "Reason": "Bổ sung kho", "WarehouseID": "W-T1"})
+    assert r.status_code == 201, r.get_json()
+    prid = r.get_json()["PRID"]
+    assert c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1"}).status_code == 409   # chưa duyệt
+    assert c("patch", f"/api/purchase-requisitions/{prid}/status", json={"Status": "Approved"}).status_code == 200
+    r = c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1", "ShippingFee": 15000,
+                                                "ExpectedDate": "2099-01-01"})
+    assert r.status_code == 201, r.get_json()
+    poid = r.get_json()["POID"]
+    # 30*100000 + 20*50000 = 4.000.000 ; VAT 10% = 400.000 ; ship 15.000
+    assert r.get_json()["TotalAmount"] == 4000000.0 and r.get_json()["GrandTotal"] == 4415000.0
+    assert c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1"}).status_code == 409   # đã có PO
+    env["state"]["poid"] = poid
+
+    # nhận từng phần: P-T1 x 10
+    r = c("post", f"/api/purchase-orders/{poid}/receipts", json={"Items": [{"ProductID": "P-T1", "QuantityReceived": 10}]})
+    assert r.status_code == 201 and r.get_json()["Status"] == "Partially_Received"
+    assert c("post", f"/api/purchase-orders/{poid}/receipts",
+             json={"Items": [{"ProductID": "P-T1", "QuantityReceived": 999}]}).status_code == 400   # vượt phần còn lại
+    # nhận nốt bằng endpoint cũ
+    r = c("patch", f"/api/purchase-orders/{poid}/receive")
+    assert r.status_code == 200, r.get_json()
+    po = next(p for p in c("get", "/api/purchase-orders").get_json() if p["POID"] == poid)
+    assert po["Status"] == "Received" and po["ReceivedQuantity"] == 50 and po["ItemCount"] == 2
+    assert [i["ReceivedQuantity"] for i in po["Items"]] == [30, 20]
+    assert c("patch", f"/api/purchase-orders/{poid}/receive").get_json()["message"].startswith("Đơn mua hàng đã")
+    assert c("patch", f"/api/purchase-orders/{poid}/status", json={"Status": "Cancelled"}).status_code == 409
+    receipts = c("get", f"/api/purchase-orders/{poid}/receipts").get_json()
+    assert len(receipts) == 2 and sum(i["QuantityReceived"] for r_ in receipts for i in r_["Items"]) == 50
+    inv = {(i["ProductID"], i["WarehouseID"]): i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}
+    assert inv[("P-T1", "W-T1")] == 30 and inv[("P-T2", "W-T1")] == 20
+
+    # PO hủy được khi chưa nhập; PO "Sent" hiển thị đúng
+    r = c("post", "/api/purchase-orders", json={"SupplierID": "S-T1", "Items": [{"ProductID": "P-T2", "Quantity": 5}]})
+    po2 = r.get_json()["POID"]
+    assert c("patch", f"/api/purchase-orders/{po2}/status", json={"Status": "Sent"}).status_code == 200
+    assert next(p for p in c("get", "/api/purchase-orders").get_json() if p["POID"] == po2)["Status"] == "Sent"
+    assert c("patch", f"/api/purchase-orders/{po2}/status", json={"Status": "Cancelled"}).status_code == 200
+
+
+# ── 4. Bán hàng B2B: CPR -> đơn -> xuất kho + hóa đơn -> hoàn tất -> trả hàng ──
+def test_sales_cycle(env):
+    org = lambda m, p, **kw: call(env, "org", m, p, **kw)
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    r = org("post", "/api/customer-purchase-requests",
+            json={"Items": [{"ProductID": "P-T1", "Quantity": 12}, {"ProductID": "P-T2", "Quantity": 5}], "Note": "Đợt 1"})
+    assert r.status_code == 201, r.get_json()
+    cpr = r.get_json()["CPRID"]
+    assert r.get_json()["Status"] == "Submitted" and r.get_json()["TotalEstimated"] == 1450000.0
+    assert org("post", "/api/orders", json={"OrderDate": "2026-01-01", "ProductID": "P-T1"}).status_code == 403
+    assert c("post", f"/api/customer-purchase-requests/{cpr}/convert").status_code == 409        # chưa duyệt
+    assert org("patch", f"/api/customer-purchase-requests/{cpr}/status", json={"Status": "Approved"}).status_code == 403
+    assert c("patch", f"/api/customer-purchase-requests/{cpr}/status", json={"Status": "Approved"}).status_code == 200
+    r = c("post", f"/api/customer-purchase-requests/{cpr}/convert")
+    assert r.status_code == 201, r.get_json()
+    order = r.get_json()["OrderIDs"][0]
+    assert c("post", f"/api/customer-purchase-requests/{cpr}/convert").status_code == 409        # không chuyển hai lần
+    detail = org("get", f"/api/customer-purchase-requests/{cpr}").get_json()
+    assert detail["Status"] == "Converted" and detail["ConvertedOrders"][0]["OrderID"] == order and len(detail["Items"]) == 2
+
+    # tổ chức chỉ thấy đơn của mình; bảng giá chốt trong đơn: 12*100000 + 5*50000 = 1.450.000, VAT 145.000
+    mine = org("get", "/api/orders").get_json()
+    assert [o["OrderID"] for o in mine] == [order] and float(mine[0]["Bill"]) == 1450000.0
+    assert float(mine[0]["VatAmount"]) == 145000.0 and mine[0]["ItemCount"] == 2
+
+    # tồn kho: P-T1=30, P-T2=20. Duyệt đơn -> trừ kho, lập phiếu xuất + hóa đơn
+    assert org("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"}).status_code == 403
+    r = c("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"})
+    assert r.status_code == 200, r.get_json()
+    inv = {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}
+    assert inv == {"P-T1": 18, "P-T2": 15}
+    o = org("get", "/api/orders").get_json()[0]
+    assert o["Status"] == "Accepted" and o["InvoiceNumber"]
+    ship = sql(env, "SELECT COUNT(*) n FROM sales_shipment s JOIN sales_order o ON o.id=s.order_id WHERE o.code=%s", (order,))
+    assert ship[0]["n"] == 1
+
+    # đơn thứ hai vượt tồn -> 409 và không đổi gì
+    r = c("post", "/api/orders", json={"OrderDate": "2026-01-02", "ProductID": "P-T1", "Quantity": 500,
+                                       "CustomerID": "ORG-T1", "PaymentMethod": "Chuyển khoản"})
+    assert r.status_code == 201
+    big = r.get_json()["OrderID"]
+    assert c("patch", f"/api/orders/{big}/status", json={"Status": "Accepted"}).status_code == 409
+    assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()} == {"P-T1": 18, "P-T2": 15}
+    assert c("delete", f"/api/orders/{big}").status_code == 200
+
+    # hủy đơn đã duyệt (admin) -> hoàn kho + hủy hóa đơn; khách không được hủy đơn đã duyệt
+    r = c("post", "/api/orders", json={"OrderDate": "2026-01-03", "ProductID": "P-T2", "Quantity": 4, "CustomerID": "ORG-T1"})
+    cancel_me = r.get_json()["OrderID"]
+    assert c("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Accepted"}).status_code == 200
+    assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}["P-T2"] == 11
+    assert org("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Cancelled"}).status_code == 403
+    assert c("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Cancelled"}).status_code == 200
+    assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}["P-T2"] == 15
+    assert sql(env, "SELECT i.status s FROM sales_invoice i JOIN sales_order o ON o.id=i.order_id WHERE o.code=%s",
+               (cancel_me,))[0]["s"] == "Cancelled"
+    assert c("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Accepted"}).status_code == 409   # trạng thái cuối
+
+    # hoàn tất -> trả hàng
+    assert c("patch", f"/api/orders/{order}/status", json={"Status": "Completed"}).status_code == 200
+    r = org("post", "/api/returns", json={"OriginalOrderID": order, "Quantity": 2, "Reason": "Lỗi"})
+    assert r.status_code == 400 and "ProductID" in r.get_json()["error"]               # đơn 2 dòng cần chỉ rõ sản phẩm
+    r = org("post", "/api/returns", json={"OriginalOrderID": order, "ProductID": "P-T1", "Quantity": 2, "Reason": "Lỗi"})
+    assert r.status_code == 201, r.get_json()
+    rid = r.get_json()["ReturnID"]
+    assert org("post", "/api/returns", json={"OriginalOrderID": order, "ProductID": "P-T1", "Quantity": 11,
+                                             "Reason": "x"}).status_code == 409          # 2 + 11 > 12
+    r = c("patch", f"/api/returns/{rid}/status", json={"Status": "Approved"})
+    # hoàn theo tổng thanh toán: 2/12 * (1.200.000 + 120.000) = 220.000
+    assert r.status_code == 200 and r.get_json()["RefundAmount"] == 220000.0
+    r = c("post", f"/api/returns/{rid}/receive", json={})
+    assert r.status_code == 200 and r.get_json()["NewQuantity"] == 20, r.get_json()
+    ret = org("get", "/api/returns").get_json()[0]
+    assert ret["Status"] == "Received" and ret["RefundStatus"] == "Completed" and ret["CustomerID"] == "ORG-T1"
+    env["state"]["order"] = order
+
+
+# ── 5. Kiểm kê, điều chỉnh ─────────────────────────────────────────────────
+def test_stocktake(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    r = c("post", "/api/stocktake-sessions", json={"WarehouseID": "W-T1"})
+    assert r.status_code == 201 and r.get_json()["ItemCount"] == 2
+    sid = r.get_json()["SessionID"]
+    assert c("patch", f"/api/stocktake-sessions/{sid}/items",
+             json={"Items": [{"ProductID": "P-T1", "ActualQuantity": 17}]}).status_code == 200
+    assert c("patch", f"/api/stocktake-sessions/{sid}/items",
+             json={"Items": [{"ProductID": "NOPE", "ActualQuantity": 1}]}).status_code == 400
+    detail = c("get", f"/api/stocktake-sessions/{sid}").get_json()
+    item = next(i for i in detail["items"] if i["ProductID"] == "P-T1")
+    assert item["SystemQuantity"] == 20 and item["ActualQuantity"] == 17 and item["Difference"] == -3
+    r = c("patch", f"/api/stocktake-sessions/{sid}/complete")
+    assert r.status_code == 200 and r.get_json()["AdjustedCount"] == 1
+    assert c("patch", f"/api/stocktake-sessions/{sid}/items", json={"Items": []}).status_code in (400, 409)
+    inv = {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}
+    assert inv["P-T1"] == 17
+
+
+# ── 6. Tổ chức, thành viên, đổi mật khẩu, dashboard, audit ───────────────────
+def test_org_members_password_dashboards_audit(env):
+    org = lambda m, p, **kw: call(env, "org", m, p, **kw)
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    staff_pw = "Staff-" + secrets.token_hex(6)
+    r = org("post", "/api/organizations/members", json={"Username": "org.staff", "Password": staff_pw,
+                                                         "FullName": "Nhân viên"})
+    assert r.status_code == 201, r.get_json()
+    members = org("get", "/api/organizations/members").get_json()
+    assert {m["Username"] for m in members} == {"org.manager", "org.staff"}
+    staff = login(env, "org.staff", staff_pw).get_json()
+    env["state"]["staff"] = staff["access_token"]
+    # nhân viên tạo yêu cầu => Draft; quản lý duyệt nội bộ => Submitted
+    r = call(env, "staff", "post", "/api/customer-purchase-requests", json={"ProductID": "P-T1", "Quantity": 1})
+    assert r.get_json()["Status"] == "Draft"
+    cpr = r.get_json()["CPRID"]
+    assert call(env, "staff", "patch", f"/api/customer-purchase-requests/{cpr}/status", json={"Status": "Submitted"}).status_code == 403
+    assert org("patch", f"/api/customer-purchase-requests/{cpr}/status", json={"Status": "Submitted"}).status_code == 200
+    # khóa nhân viên => token cũ bị chặn ngay
+    assert org("put", "/api/organizations/members/org.staff", json={"Status": "Inactive"}).status_code == 200
+    assert call(env, "staff", "get", "/api/orders").status_code == 401
+
+    # đổi mật khẩu => token hiện tại hết hiệu lực
+    new_pw = "New-" + secrets.token_hex(6)
+    r = org("post", "/api/auth/change-password", json={"current_password": ORG_PW, "new_password": new_pw})
+    assert r.status_code == 200, r.get_json()
+    assert org("get", "/api/orders").status_code == 401
+    assert login(env, "org.manager", ORG_PW).status_code == 401
+    assert login(env, "org.manager", new_pw).status_code == 200
+
+    # logout thu hồi token
+    tok = login(env, "admin", ADMIN_PW).get_json()["access_token"]
+    env["state"]["admin2"] = tok
+    assert call(env, "admin2", "post", "/api/auth/logout").status_code == 200
+    assert call(env, "admin2", "get", "/api/products").status_code == 401
+
+    # dashboard + danh sách còn lại
+    s = c("get", "/api/dashboard/summary").get_json()
+    assert s["totals"]["ProductCount"] == 2 and s["totals"]["OrganizationCount"] >= 1
+    assert s["totals"]["InventoryUnits"] == 17 + 15 and s["ordersByStatus"]["Completed"] == 1
+    new_tok = login(env, "org.manager", new_pw).get_json()["access_token"]
+    env["state"]["org"] = new_tok
+    d = org("get", "/api/dashboard/org").get_json()
+    assert d["totals"]["TotalOrders"] == 1 and d["totals"]["MemberCount"] == 1
+    assert len(c("get", "/api/organizations").get_json()) == 1
+    assert c("get", "/api/customers").status_code == 200
+    assert org("get", "/api/customers").status_code == 403
+    # audit_log ghi đủ sự kiện chính, gắn đúng tổ chức
+    actions = {a["Action"] for a in c("get", "/api/audit-logs?limit=500").get_json()}
+    assert {"LOGIN_OK", "LOGIN_FAILED", "ORDER_STATUS_CHANGED", "GRN_POSTED", "RETURN_RECEIVED",
+            "STOCKTAKE_COMPLETED", "PASSWORD_CHANGED", "LOGOUT"} <= actions
+
+
+# ── 7. Đối soát cuối cùng bằng các view thanh tra của schema ──────────────────
+def test_database_invariants_after_workflows(env):
+    assert sql(env, "SELECT * FROM v_stock_reconciliation WHERE drift <> 0") == []     # số dư == tổng sổ kho
+    assert sql(env, "SELECT * FROM v_over_received") == []
+    assert sql(env, "SELECT * FROM v_over_returned") == []
+    assert sql(env, "SELECT * FROM v_over_shipped") == []
+    # hóa đơn chốt đúng bằng tổng đơn tại thời điểm duyệt
+    bad = sql(env, """SELECT i.invoice_no FROM sales_invoice i JOIN v_sales_order_total t ON t.order_id=i.order_id
+                      WHERE i.status='Issued' AND i.grand_total <> t.grand_total""")
+    assert bad == []
+    # mọi dòng sổ kho tham chiếu một chứng từ có thật
+    orphan = sql(env, """SELECT m.id FROM stock_movement m WHERE m.reference_type='GoodsReceipt'
+                         AND NOT EXISTS (SELECT 1 FROM goods_receipt g WHERE g.id=m.reference_id)""")
+    assert orphan == []

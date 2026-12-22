@@ -25,5 +25,6 @@ def get_connection():
         password=password,
         database=database,
         connection_timeout=30,
-        ssl_disabled=False
+        # Cloud (Aiven) bắt buộc SSL. Chỉ tắt cho DB cục bộ khi DB_SSL_DISABLED=1 (test).
+        ssl_disabled=os.environ.get("DB_SSL_DISABLED") == "1"
     )

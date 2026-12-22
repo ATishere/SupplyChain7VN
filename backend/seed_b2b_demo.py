@@ -1,20 +1,25 @@
 """
-Seed dữ liệu demo B2B cho SupplyChain7VN.
+Seed dữ liệu demo B2B cho SupplyChain7VN (schema v2).
 
 Chạy:
     python seed_b2b_demo.py
 
+Cách làm: chỉ tạo trực tiếp những gì API không tạo được (tài khoản admin đầu tiên), còn lại
+đi qua CHÍNH Flask app bằng test client (tạo NCC, kho, sản phẩm, tổ chức, CPR, PR/PO/GRN,
+đơn hàng, trả hàng, kiểm kê). Nhờ vậy mọi chứng từ, sổ kho, hóa đơn đều do cùng một đoạn
+code nghiệp vụ sinh ra — seed không thể tạo dữ liệu mà app không tạo được.
+
 Đặc điểm:
-- Idempotent: chạy lại không nhân đôi chứng từ, không reset mật khẩu đã đổi.
-- Không xóa dữ liệu hiện có.
-- Tạo: Organization ABC, 2 user tổ chức, CPR, SO, PR, PO, GRN, Return,
-  phiên kiểm kê và Inventory Transaction Ledger tương ứng.
+- Idempotent ở mức tổ chức: nếu tổ chức demo ORG001 đã có thì không làm gì.
+- Không xóa dữ liệu hiện có, không reset mật khẩu.
+- Mật khẩu KHÔNG hardcode (repo có thể công khai): lấy từ DEMO_PASSWORD / ADMIN_PASSWORD
+  trong môi trường, nếu thiếu thì sinh ngẫu nhiên và in ra MỘT lần.
+- Ghi dữ liệu thật vào DB đang trỏ tới (DB_* hoặc .env): đừng chạy nhầm trên production.
 """
 
 import os
 import secrets
 import sys
-from datetime import date, datetime, timedelta
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -23,672 +28,189 @@ import bcrypt
 from dotenv import load_dotenv
 
 load_dotenv()
-from db import get_connection
 
-# Mật khẩu demo KHÔNG được hardcode trong repo (repo có thể công khai).
-# Đặt DEMO_PASSWORD trong .env để cố định; nếu không, seed sinh mật khẩu ngẫu nhiên
-# và in ra một lần khi chạy.
 DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD") or secrets.token_urlsafe(12)
-TODAY = date.today()
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD") or secrets.token_urlsafe(12)
+ORG_CODE = "ORG001"
+
+SUPPLIERS = [
+    ("S001", "Công ty Cơ khí Hòa Phát", "0281110001", "TP. Hồ Chí Minh"),
+    ("S002", "Công ty Động cơ Việt Nhật", "0281110002", "Bình Dương"),
+    ("S004", "Công ty Điện tử Sao Mai", "0241110004", "Hà Nội"),
+    ("S005", "Công ty Bao bì Tân Tiến", "0251110005", "Đồng Nai"),
+]
+WAREHOUSES = [
+    ("W001", "Kho trung tâm TP.HCM", "TP. Hồ Chí Minh", 50000),
+    ("W002", "Kho miền Bắc", "Hà Nội", 30000),
+]
+# (mã, tên, nhóm, đơn giá, NCC, đơn vị)
+PRODUCTS = [
+    ("P001", "Động cơ điện 3 pha 5HP", "Cơ khí", 12500000, "S002", "Cái"),
+    ("P002", "Nguyên liệu nhựa PP", "Nguyên liệu", 35000, "S001", "Kg"),
+    ("P003", "Thùng carton 5 lớp", "Bao bì", 14000, "S005", "Cái"),
+    ("P004", "Bộ điều khiển PLC", "Điện tử", 1500000, "S004", "Bộ"),
+    ("P005", "Thép tấm 3mm", "Nguyên liệu", 18500, "S001", "Kg"),
+    ("P006", "Cảm biến nhiệt công nghiệp", "Điện tử", 420000, "S004", "Cái"),
+]
+OPENING_STOCK = [("P001", "W001", 20), ("P002", "W001", 400), ("P003", "W001", 800),
+                 ("P004", "W002", 60), ("P005", "W002", 500), ("P006", "W002", 80)]
 
 
-# ──────────────────────────────────────────────────────────────
-# Helpers
-# ──────────────────────────────────────────────────────────────
-def fetch_one(cur, sql, params=()):
-    cur.execute(sql, params)
-    return cur.fetchone()
+class Seeder:
+    def __init__(self):
+        import app as app_module
+        app_module.limiter.enabled = False
+        self.client = app_module.app.test_client()
+        self.tokens = {}
+
+    def login(self, who, username, password):
+        r = self.client.post("/api/auth/login", json={"username": username, "password": password})
+        if r.status_code != 200:
+            raise RuntimeError(f"Đăng nhập {username} thất bại: {r.status_code} {r.get_json()}")
+        self.tokens[who] = r.get_json()["access_token"]
+
+    def call(self, who, method, path, ok=(200, 201), **kw):
+        r = getattr(self.client, method)(path, headers={"Authorization": f"Bearer {self.tokens[who]}"}, **kw)
+        if r.status_code not in ok:
+            raise RuntimeError(f"{method.upper()} {path} -> {r.status_code}: {r.get_json()}")
+        return r.get_json()
 
 
-def next_entity(cur, entity, prefix):
-    cur.execute(
-        "INSERT IGNORE INTO entity_id_sequence (entity, next_value) VALUES (%s, 0)",
-        (entity,),
-    )
-    cur.execute(
-        "UPDATE entity_id_sequence SET next_value = LAST_INSERT_ID(next_value + 1) WHERE entity = %s",
-        (entity,),
-    )
-    cur.execute("SELECT LAST_INSERT_ID() AS n")
-    return "%s%03d" % (prefix, int(cur.fetchone()["n"]))
-
-
-def next_order(cur):
-    cur.execute(
-        "UPDATE order_id_sequence SET next_value = LAST_INSERT_ID(next_value + 1) WHERE id = 1"
-    )
-    cur.execute("SELECT LAST_INSERT_ID() AS n")
-    return "ORD%03d" % int(cur.fetchone()["n"])
-
-
-def bump_sequence(cur, entity, rows):
-    """rows: iterable mã chứng từ đã có, dạng PREFIX + số."""
-    max_value = 0
-    for value in rows:
-        digits = "".join(ch for ch in str(value) if ch.isdigit())
-        if digits:
-            max_value = max(max_value, int(digits))
-    if max_value:
-        cur.execute(
-            """
-            INSERT INTO entity_id_sequence (entity, next_value) VALUES (%s, %s)
-            ON DUPLICATE KEY UPDATE next_value = GREATEST(next_value, VALUES(next_value))
-            """,
-            (entity, max_value),
-        )
-
-
-def add_stock(cur, product_id, warehouse_id, qty, tx_type, ref_type, ref_id,
-              notes, performed_by):
-    """Cộng tồn kho + ghi ledger + inventory_adjustments (tương thích cũ)."""
-    cur.execute(
-        """
-        SELECT InventoryID, QuantityAvailable
-        FROM inventory
-        WHERE ProductID=%s AND WarehouseID=%s
-        ORDER BY InventoryID
-        LIMIT 1
-        FOR UPDATE
-        """,
-        (product_id, warehouse_id),
-    )
-    row = cur.fetchone()
-    if row:
-        inventory_id = row["InventoryID"]
-        before = int(row["QuantityAvailable"] or 0)
-    else:
-        inventory_id = next_entity(cur, "INV", "INV")
-        before = 0
-        cur.execute(
-            """
-            INSERT INTO inventory (InventoryID, QuantityAvailable, ProductID, WarehouseID)
-            VALUES (%s, 0, %s, %s)
-            """,
-            (inventory_id, product_id, warehouse_id),
-        )
-
-    after = before + int(qty)
-    cur.execute(
-        "UPDATE inventory SET QuantityAvailable=%s WHERE InventoryID=%s",
-        (after, inventory_id),
-    )
-
-    txn_id = next_entity(cur, "TXN", "TXN")
-    cur.execute(
-        """
-        INSERT INTO inventory_transactions
-            (TransactionID, InventoryID, ProductID, WarehouseID, TransactionType,
-             QuantityChange, QuantityBefore, QuantityAfter, ReferenceType,
-             ReferenceID, Notes, PerformedBy)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """,
-        (txn_id, inventory_id, product_id, warehouse_id, tx_type, int(qty),
-         before, after, ref_type, ref_id, notes, performed_by),
-    )
-
-    adjustment_id = next_entity(cur, "ADJ", "ADJ")
-    reason = "Nhập thêm" if tx_type in ("GoodsReceipt", "OpeningBalance") else "Trả hàng"
-    cur.execute(
-        """
-        INSERT INTO inventory_adjustments
-            (AdjustmentID, InventoryID, OldQuantity, NewQuantity, Reason)
-        VALUES (%s, %s, %s, %s, %s)
-        """,
-        (adjustment_id, inventory_id, before, after, reason),
-    )
-    return inventory_id, before, after, txn_id
-
-
-def product_price(cur, product_id):
-    row = fetch_one(cur, "SELECT UnitPrice FROM product WHERE ProductID=%s", (product_id,))
-    if not row:
-        raise RuntimeError(f"Sản phẩm {product_id} không tồn tại")
-    return float(row["UnitPrice"])
-
-
-# ──────────────────────────────────────────────────────────────
-# Seed sections
-# ──────────────────────────────────────────────────────────────
-def seed_organization(cur):
-    cur.execute(
-        "SELECT * FROM organizations WHERE OrganizationID='ORG001'"
-    )
-    if not cur.fetchone():
-        cur.execute(
-            """
-            INSERT INTO organizations
-                (OrganizationID, OrganizationCode, OrganizationName, TaxCode,
-                 OrganizationType, Address, Representative, RepresentativePhone,
-                 RepresentativeEmail, Status)
-            VALUES
-                ('ORG001', 'ABC', 'Công ty TNHH ABC', '0301234567',
-                 'OrganizationCustomer', '12 Lê Lợi, Quận 1, TP. Hồ Chí Minh',
-                 'Nguyễn Văn An', '0912345678', 'contact@abc.vn', 'Active')
-            """
-        )
-        print("  + Organization ORG001 (Công ty TNHH ABC)")
-
-    cur.execute(
-        "SELECT OrganizationID FROM customer WHERE CustomerID='C001'"
-    )
-    row = cur.fetchone()
-    if row and not row.get("OrganizationID"):
-        cur.execute(
-            """
-            UPDATE customer
-            SET OrganizationID='ORG001', CustomerName='Công ty TNHH ABC',
-                CustomerType='Business', Email='contact@abc.vn',
-                Address='12 Lê Lợi, Quận 1, TP. Hồ Chí Minh'
-            WHERE CustomerID='C001'
-            """
-        )
-        print("  + Liên kết customer C001 → ORG001")
-
-
-def seed_users(cur):
-    users = [
-        ("an.nguyen", "Nguyễn Văn An", "org_manager", "Giám đốc mua hàng", "an.nguyen@abc.vn"),
-        ("binh.tran", "Trần Thị Bình", "org_staff", "Chuyên viên mua hàng", "binh.tran@abc.vn"),
-    ]
-    for username, full_name, role, position, email in users:
-        cur.execute("SELECT UserID FROM `user` WHERE Username=%s", (username,))
-        if cur.fetchone():
-            continue
-        password_hash = bcrypt.hashpw(DEMO_PASSWORD.encode(), bcrypt.gensalt(12)).decode()
-        cur.execute(
-            """
-            INSERT INTO `user`
-                (Username, PasswordHash, Role, CustomerID, OrganizationID,
-                 FullName, Position, Email, Status)
-            VALUES (%s, %s, %s, 'C001', 'ORG001', %s, %s, %s, 'Active')
-            """,
-            (username, password_hash, role, full_name, position, email),
-        )
-        print(f"  + User {username} ({role})")
-
-
-def seed_cprs(cur, manager_id):
-    specs = [
-        {
-            "id": "CPR001",
-            "status": "Submitted",
-            "note": "Bổ sung thiết bị cho dây chuyền sản xuất số 2",
-            "items": [("P001", 2), ("P004", 5)],
-            "created_at": datetime.combine(TODAY - timedelta(days=3), datetime.min.time()),
-        },
-        {
-            "id": "CPR002",
-            "status": "Approved",
-            "note": "Đơn hàng nguyên vật liệu và bao bì quý IV",
-            "items": [("P002", 20), ("P003", 100)],
-            "created_at": datetime.combine(TODAY - timedelta(days=8), datetime.min.time()),
-        },
-        {
-            "id": "CPR003",
-            "status": "Converted",
-            "note": "Nhu cầu thép và vật tư đóng gói tháng 11",
-            "items": [("P005", 50), ("P006", 30)],
-            "created_at": datetime.combine(TODAY - timedelta(days=15), datetime.min.time()),
-        },
-    ]
-
-    for spec in specs:
-        cur.execute("SELECT CPRID, Status FROM customer_purchase_requests WHERE CPRID=%s", (spec["id"],))
-        existing = cur.fetchone()
-        if existing:
-            continue
-
-        total = sum(product_price(cur, pid) * qty for pid, qty in spec["items"])
-        cur.execute(
-            """
-            INSERT INTO customer_purchase_requests
-                (CPRID, OrganizationID, CustomerID, RequestedByUserID,
-                 RequestedByName, Status, Note, TotalEstimated, ApprovedByName,
-                 ApprovedAt, ConvertedAt, CreatedAt)
-            VALUES (%s, 'ORG001', 'C001', %s, 'Trần Thị Bình', %s, %s, %s,
-                    %s, %s, %s, %s)
-            """,
-            (
-                spec["id"], manager_id, spec["status"], spec["note"], round(total, 2),
-                "Nguyễn Văn An" if spec["status"] in ("Approved", "Converted") else None,
-                datetime.combine(TODAY - timedelta(days=2), datetime.min.time())
-                if spec["status"] in ("Approved", "Converted") else None,
-                datetime.combine(TODAY - timedelta(days=12), datetime.min.time())
-                if spec["status"] == "Converted" else None,
-                spec["created_at"],
-            ),
-        )
-        for line_no, (pid, qty) in enumerate(spec["items"], 1):
-            cur.execute(
-                """
-                INSERT INTO customer_purchase_request_items
-                    (CPRID, LineNo, ProductID, Quantity, UnitPrice)
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (spec["id"], line_no, pid, qty, product_price(cur, pid)),
-            )
-        print(f"  + CPR {spec['id']} ({spec['status']})")
-
-    # Convert CPR003 → 2 SO (Pending)
-    if int(fetch_one(cur, "SELECT COUNT(*) AS n FROM orders WHERE SourceCPRID='CPR003'")["n"]) == 0:
-        cur.execute(
-            "SELECT ProductID, Quantity, UnitPrice FROM customer_purchase_request_items "
-            "WHERE CPRID='CPR003' ORDER BY LineNo"
-        )
-        for item in cur.fetchall():
-            order_id = next_order(cur)
-            qty = int(item["Quantity"])
-            bill = round(float(item["UnitPrice"]) * qty, 2)
-            vat_amount = round(bill * 0.10, 2)
-            cur.execute(
-                """
-                INSERT INTO orders
-                    (OrderID, OrderDate, Bill, CustomerID, Status, ProductID,
-                     Quantity, InvoiceNumber, VatRate, VatAmount, PaymentMethod,
-                     OrganizationID, SourceCPRID, WarehouseID, CreatedByUserID)
-                VALUES (%s, %s, %s, 'C001', 'Pending', %s, %s, NULL, 10.00, %s,
-                        'Chuyển khoản', 'ORG001', 'CPR003', 'W001', 1)
-                """,
-                (order_id, TODAY - timedelta(days=12), bill, item["ProductID"],
-                 qty, vat_amount),
-            )
-            print(f"  + SO {order_id} từ CPR003")
-        cur.execute(
-            "UPDATE customer_purchase_requests SET ConvertedAt=%s WHERE CPRID='CPR003' AND ConvertedAt IS NULL",
-            (datetime.combine(TODAY - timedelta(days=12), datetime.min.time()),),
-        )
-
-    # Gắn lịch sử đơn của C001 vào tổ chức
-    cur.execute(
-        "UPDATE orders SET OrganizationID='ORG001' WHERE CustomerID='C001' AND OrganizationID IS NULL"
-    )
-
-
-def seed_procurement(cur):
-    pr_specs = [
-        {
-            "id": "PR001",
-            "status": "Approved",
-            "items": [("P002", 100), ("P003", 500)],
-            "reason": "Bổ sung tồn kho nguyên liệu và bao bì quý IV",
-            "warehouse": "W001",
-            "requested_by": "Nguyễn Văn An",
-            "created": TODAY - timedelta(days=6),
-            "approved": True,
-        },
-        {
-            "id": "PR002",
-            "status": "Pending_Approval",
-            "items": [("P004", 20), ("P006", 10)],
-            "reason": "Thiết bị điện tử phục vụ bảo trì",
-            "warehouse": "W002",
-            "requested_by": "Trần Thị Bình",
-            "created": TODAY - timedelta(days=2),
-            "approved": False,
-        },
-        {
-            "id": "PR003",
-            "status": "Converted",
-            "items": [("P001", 5)],
-            "reason": "Mua động cơ bổ sung theo yêu cầu CPR003",
-            "warehouse": "W001",
-            "requested_by": "Nguyễn Văn An",
-            "created": TODAY - timedelta(days=14),
-            "approved": True,
-        },
-    ]
-    first_ids = {}
-    for spec in pr_specs:
-        cur.execute("SELECT PRID, Status FROM purchase_requisitions WHERE PRID=%s", (spec["id"],))
-        if cur.fetchone():
-            continue
-        first_product, first_qty = spec["items"][0]
-        first_ids[spec["id"]] = (first_product, first_qty)
-        cur.execute(
-            """
-            INSERT INTO purchase_requisitions
-                (PRID, ProductID, Quantity, RequestedBy, Status, CreatedAt, Reason,
-                 WarehouseID, OrganizationID, CreatedByUserID, ApprovedBy, ApprovedAt)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NULL, 1, %s, %s)
-            """,
-            (
-                spec["id"], first_product, first_qty, spec["requested_by"],
-                spec["status"], datetime.combine(spec["created"], datetime.min.time()),
-                spec["reason"], spec["warehouse"],
-                "admin" if spec["approved"] else None,
-                datetime.combine(spec["created"] + timedelta(days=1), datetime.min.time())
-                if spec["approved"] else None,
-            ),
-        )
-        for line_no, (pid, qty) in enumerate(spec["items"], 1):
-            cur.execute(
-                """
-                INSERT INTO purchase_requisition_items (PRID, LineNo, ProductID, Quantity)
-                VALUES (%s, %s, %s, %s)
-                """,
-                (spec["id"], line_no, pid, qty),
-            )
-        print(f"  + PR {spec['id']} ({spec['status']})")
-
-    # PO001 — từ PR003, nhận một phần 3/5
-    po_specs = [
-        {
-            "id": "PO001",
-            "prid": "PR003",
-            "supplier": "S002",
-            "items": [("P001", 5, 11800000.00)],
-            "status": "Partially_Received",
-            "order_date": TODAY - timedelta(days=12),
-            "expected": TODAY + timedelta(days=3),
-            "warehouse": "W001",
-            "received": [("P001", 3)],
-            "grn": "GRN001",
-            "notes": "Nhận đợt 1, còn 2 chiếc chờ giao",
-        },
-        {
-            "id": "PO002",
-            "prid": None,
-            "supplier": "S005",
-            "items": [("P003", 500, 13500.00)],
-            "status": "Received",
-            "order_date": TODAY - timedelta(days=20),
-            "expected": TODAY - timedelta(days=10),
-            "warehouse": "W001",
-            "received": [("P003", 500)],
-            "grn": "GRN002",
-            "notes": "Giao đủ, đã nhập kho",
-        },
-        {
-            "id": "PO003",
-            "prid": None,
-            "supplier": "S004",
-            "items": [("P004", 30, 1420000.00)],
-            "status": "Sent",
-            "order_date": TODAY - timedelta(days=4),
-            "expected": TODAY + timedelta(days=6),
-            "warehouse": "W001",
-            "received": [],
-            "grn": None,
-            "notes": "Đã gửi nhà cung cấp, chờ giao",
-        },
-    ]
-
-    for spec in po_specs:
-        cur.execute("SELECT POID FROM purchase_orders WHERE POID=%s", (spec["id"],))
-        if cur.fetchone():
-            continue
-
-        first_pid, first_qty, first_price = spec["items"][0]
-        total = round(sum(qty * price for _, qty, price in spec["items"]), 2)
-        cur.execute(
-            """
-            INSERT INTO purchase_orders
-                (POID, PRID, SupplierID, ProductID, Quantity, UnitPrice,
-                 TotalAmount, Status, OrderDate, CreatedAt, ExpectedDate,
-                 WarehouseID, TaxAmount, ShippingFee, Notes, SentAt,
-                 CompletedAt, CreatedByUserID)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    0.00, 0.00, %s, %s, %s, 1)
-            """,
-            (
-                spec["id"], spec["prid"], spec["supplier"], first_pid, first_qty,
-                first_price, total, spec["status"], spec["order_date"],
-                datetime.combine(spec["order_date"], datetime.min.time()),
-                spec["expected"], spec["warehouse"], spec["notes"],
-                datetime.combine(spec["order_date"], datetime.min.time())
-                if spec["status"] in ("Sent", "Partially_Received", "Received") else None,
-                datetime.combine(spec["order_date"] + timedelta(days=10), datetime.min.time())
-                if spec["status"] == "Received" else None,
-            ),
-        )
-        for line_no, (pid, qty, price) in enumerate(spec["items"], 1):
-            cur.execute(
-                """
-                INSERT INTO purchase_order_items
-                    (POID, LineNo, ProductID, Quantity, UnitPrice, LineTotal,
-                     ReceivedQuantity)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                """,
-                (spec["id"], line_no, pid, qty, price, round(qty * price, 2),
-                 sum(q for p, q in spec["received"] if p == pid)),
-            )
-        print(f"  + PO {spec['id']} ({spec['status']})")
-
-        if spec["prid"]:
-            cur.execute(
-                "UPDATE purchase_requisitions SET Status='Converted' WHERE PRID=%s",
-                (spec["prid"],),
-            )
-
-        # GRN + cộng kho (chỉ chạy một lần)
-        if spec["grn"]:
-            cur.execute("SELECT GRNID FROM goods_receipt_notes WHERE GRNID=%s", (spec["grn"],))
-            if not cur.fetchone():
-                received_at = datetime.combine(
-                    spec["order_date"] + timedelta(days=2), datetime.min.time()
-                )
-                cur.execute(
-                    """
-                    INSERT INTO goods_receipt_notes
-                        (GRNID, POID, WarehouseID, ReceivedBy, ReceivedAt, Notes, Status)
-                    VALUES (%s, %s, %s, 'admin', %s, %s, 'Posted')
-                    """,
-                    (spec["grn"], spec["id"], spec["warehouse"], received_at, spec["notes"]),
-                )
-                for line_no, (pid, qty) in enumerate(spec["received"], 1):
-                    cur.execute(
-                        """
-                        INSERT INTO goods_receipt_items
-                            (GRNID, LineNo, ProductID, QuantityReceived)
-                        VALUES (%s, %s, %s, %s)
-                        """,
-                        (spec["grn"], line_no, pid, qty),
-                    )
-                    add_stock(
-                        cur, pid, spec["warehouse"], qty, "GoodsReceipt",
-                        "GRN", spec["grn"], f"Nhập hàng theo {spec['id']}", "admin",
-                    )
-                print(f"  + GRN {spec['grn']} (nhận {sum(q for _, q in spec['received'])})")
-
-    # Đảm bảo ReceivedQuantity khớp GRN kể cả khi GRN có sẵn từ lần chạy trước
-    cur.execute(
-        """
-        UPDATE purchase_order_items poi
-        JOIN goods_receipt_items gri ON gri.ProductID = poi.ProductID
-        JOIN goods_receipt_notes grn ON grn.GRNID = gri.GRNID AND grn.POID = poi.POID
-        SET poi.ReceivedQuantity = LEAST(
-            poi.Quantity,
-            (SELECT COALESCE(SUM(gri2.QuantityReceived), 0)
-             FROM goods_receipt_items gri2
-             JOIN goods_receipt_notes grn2 ON grn2.GRNID = gri2.GRNID
-             WHERE grn2.POID = poi.POID AND gri2.ProductID = poi.ProductID)
-        )
-        """
-    )
-
-
-def seed_returns(cur):
-    cur.execute("SELECT OrderID, Quantity, ProductID FROM orders WHERE OrderID='ORD001'")
-    order = cur.fetchone()
-    if not order:
-        return
-
-    # RTN001 — chờ duyệt
-    cur.execute("SELECT ReturnID FROM return_orders WHERE ReturnID='RTN001'")
-    if not cur.fetchone():
-        cur.execute(
-            """
-            INSERT INTO return_orders
-                (ReturnID, OriginalOrderID, ProductID, Quantity, Reason, Status,
-                 RefundAmount, OrganizationID, RefundStatus, CreatedAt)
-            VALUES ('RTN001', 'ORD001', %s, 1,
-                    'Động cơ có tiếng ồn bất thường khi chạy thử',
-                    'Pending', 0.00, 'ORG001', 'None', %s)
-            """,
-            (order["ProductID"], datetime.combine(TODAY - timedelta(days=2), datetime.min.time())),
-        )
-        print("  + Return RTN001 (Pending)")
-
-    # RTN002 — đã duyệt, đã nhận hàng, đã hoàn tiền
-    cur.execute("SELECT ReturnID FROM return_orders WHERE ReturnID='RTN002'")
-    if not cur.fetchone():
-        refund = round((25000000.00 / 2) * 1, 2)
-        cur.execute(
-            """
-            INSERT INTO return_orders
-                (ReturnID, OriginalOrderID, ProductID, Quantity, Reason, Status,
-                 RefundAmount, OrganizationID, RefundStatus, ReviewedBy,
-                 ReviewedAt, ReceivedBy, ReceivedAt, CreatedAt)
-            VALUES ('RTN002', 'ORD001', %s, 1,
-                    'Sai quy cách so với đơn đặt hàng',
-                    'Received', %s, 'ORG001', 'Refunded', 'admin', %s, 'admin', %s, %s)
-            """,
-            (
-                order["ProductID"], refund,
-                datetime.combine(TODAY - timedelta(days=6), datetime.min.time()),
-                datetime.combine(TODAY - timedelta(days=4), datetime.min.time()),
-                datetime.combine(TODAY - timedelta(days=7), datetime.min.time()),
-            ),
-        )
-        add_stock(
-            cur, order["ProductID"], "W001", 1, "CustomerReturn",
-            "RTN", "RTN002", "Nhận hàng trả theo RTN002", "admin",
-        )
-        print("  + Return RTN002 (Received, đã cộng kho)")
-
-
-def seed_stocktake(cur):
-    cur.execute("SELECT SessionID FROM stocktake_sessions WHERE SessionID='ST001'")
+def ensure_admin(cur):
+    cur.execute("SELECT id FROM app_user WHERE username='admin'")
     if cur.fetchone():
-        return
-
+        return False
+    pw_hash = bcrypt.hashpw(ADMIN_PASSWORD.encode(), bcrypt.gensalt(12)).decode()
     cur.execute(
-        """
-        INSERT INTO stocktake_sessions
-            (SessionID, WarehouseID, CreatedBy, Status, CreatedAt,
-             CompletedBy, CompletedAt)
-        VALUES ('ST001', 'W002', 'admin', 'Completed', %s, 'admin', %s)
-        """,
-        (
-            datetime.combine(TODAY - timedelta(days=30), datetime.min.time()),
-            datetime.combine(TODAY - timedelta(days=29), datetime.min.time()),
-        ),
-    )
-    cur.execute(
-        """
-        SELECT InventoryID, ProductID, QuantityAvailable
-        FROM inventory WHERE WarehouseID='W002' ORDER BY InventoryID
-        """
-    )
-    rows = cur.fetchall()
-    for row in rows:
-        qty = int(row["QuantityAvailable"] or 0)
-        cur.execute(
-            """
-            INSERT INTO stocktake_items
-                (SessionID, ProductID, SystemQuantity, ActualQuantity, Difference)
-            VALUES ('ST001', %s, %s, %s, 0)
-            """,
-            (row["ProductID"], qty, qty),
-        )
-    print(f"  + Stocktake ST001 (Completed, {len(rows)} sản phẩm)")
-
-
-def seed_opening_balances(cur):
-    """Ghi ledger tồn đầu kỳ cho dòng tồn kho chưa có giao dịch nào.
-
-    Idempotent: chỉ thêm khi InventoryID chưa xuất hiện trong inventory_transactions,
-    nên chạy lại seed không sinh giao dịch trùng.
-    """
-    cur.execute(
-        """
-        SELECT i.InventoryID, i.ProductID, i.WarehouseID, i.QuantityAvailable
-        FROM inventory i
-        WHERE i.QuantityAvailable > 0
-          AND NOT EXISTS (
-              SELECT 1 FROM inventory_transactions t WHERE t.InventoryID=i.InventoryID
-          )
-        ORDER BY i.InventoryID
-        """
-    )
-    rows = cur.fetchall()
-    for row in rows:
-        qty = int(row["QuantityAvailable"])
-        txn_id = next_entity(cur, "TXN", "TXN")
-        cur.execute(
-            """
-            INSERT INTO inventory_transactions
-                (TransactionID, InventoryID, ProductID, WarehouseID, TransactionType,
-                 QuantityChange, QuantityBefore, QuantityAfter, ReferenceType,
-                 ReferenceID, Notes, PerformedBy)
-            VALUES (%s, %s, %s, %s, 'OpeningBalance', %s, 0, %s, 'OpeningBalance',
-                    NULL, 'Tồn đầu kỳ khi nâng cấp B2B', 'system')
-            """,
-            (txn_id, row["InventoryID"], row["ProductID"], row["WarehouseID"], qty, qty),
-        )
-    if rows:
-        print(f"  + {len(rows)} giao dịch tồn đầu kỳ (ledger)")
-
-
-def sync_sequences(cur):
-    cur.execute("SELECT CPRID FROM customer_purchase_requests")
-    bump_sequence(cur, "CPR", [r["CPRID"] for r in cur.fetchall()])
-    cur.execute("SELECT PRID FROM purchase_requisitions")
-    bump_sequence(cur, "PR", [r["PRID"] for r in cur.fetchall()])
-    cur.execute("SELECT POID FROM purchase_orders")
-    bump_sequence(cur, "PO", [r["POID"] for r in cur.fetchall()])
-    cur.execute("SELECT GRNID FROM goods_receipt_notes")
-    bump_sequence(cur, "GRN", [r["GRNID"] for r in cur.fetchall()])
-    cur.execute("SELECT ReturnID FROM return_orders")
-    bump_sequence(cur, "RTN", [r["ReturnID"] for r in cur.fetchall()])
-    cur.execute("SELECT SessionID FROM stocktake_sessions")
-    bump_sequence(cur, "ST", [r["SessionID"] for r in cur.fetchall()])
-    cur.execute("SELECT TransactionID FROM inventory_transactions")
-    bump_sequence(cur, "TXN", [r["TransactionID"] for r in cur.fetchall()])
-    cur.execute("SELECT AdjustmentID FROM inventory_adjustments")
-    bump_sequence(cur, "ADJ", [r["AdjustmentID"] for r in cur.fetchall()])
-    cur.execute("SELECT InventoryID FROM inventory WHERE InventoryID LIKE 'INV%'")
-    bump_sequence(cur, "INV", [r["InventoryID"] for r in cur.fetchall()])
+        "INSERT INTO app_user (username, password_hash, account_type, role_code, full_name) "
+        "VALUES ('admin', %s, 'internal', 'admin', 'Quản trị hệ thống')", (pw_hash,))
+    return True
 
 
 def main():
-    conn = None
-    cur = None
-    try:
-        conn = get_connection()
-        conn.start_transaction()
-        cur = conn.cursor(dictionary=True)
+    from db import get_connection
 
-        print("Seeding B2B demo data...")
-        seed_organization(cur)
-        seed_users(cur)
+    conn = get_connection()
+    cur = conn.cursor(dictionary=True)
+    cur.execute("SELECT id FROM customer WHERE code=%s", (ORG_CODE,))
+    if cur.fetchone():
+        print(f"Tổ chức {ORG_CODE} đã tồn tại — bỏ qua seed (idempotent).")
+        cur.close(); conn.close()
+        return
+    created_admin = ensure_admin(cur)
+    conn.commit()
+    cur.close(); conn.close()
 
-        cur.execute("SELECT UserID FROM `user` WHERE Username='an.nguyen'")
-        manager = cur.fetchone()
-        manager_id = manager["UserID"] if manager else None
+    s = Seeder()
+    if created_admin:
+        s.login("admin", "admin", ADMIN_PASSWORD)
+    else:
+        pw = os.environ.get("ADMIN_PASSWORD")
+        if not pw:
+            raise SystemExit("Đã có user 'admin' từ trước: đặt ADMIN_PASSWORD để seed đăng nhập và tạo dữ liệu.")
+        s.login("admin", "admin", pw)
 
-        seed_cprs(cur, manager_id)
-        seed_procurement(cur)
-        seed_returns(cur)
-        seed_stocktake(cur)
-        seed_opening_balances(cur)
-        sync_sequences(cur)
+    print("Seeding B2B demo data (qua API)...")
+    for code, name, phone, loc in SUPPLIERS:
+        s.call("admin", "post", "/api/suppliers", ok=(201, 409),
+               json={"SupplierID": code, "SupplierName": name, "ContactNumber": phone, "Location": loc})
+    for code, name, loc, cap in WAREHOUSES:
+        s.call("admin", "post", "/api/warehouses", ok=(201, 409),
+               json={"WarehouseID": code, "WarehouseName": name, "Location": loc, "Capacity": cap})
+    for code, name, cat, price, sup, unit in PRODUCTS:
+        s.call("admin", "post", "/api/products", ok=(201, 409),
+               json={"ProductID": code, "ProductName": name, "Category": cat, "UnitPrice": price,
+                     "SupplierID": sup, "Unit": unit})
+    for pid, wid, qty in OPENING_STOCK:
+        s.call("admin", "post", "/api/inventory", ok=(201, 409),
+               json={"ProductID": pid, "WarehouseID": wid, "QuantityAvailable": qty})
+    print("  + danh mục: NCC, kho, sản phẩm, tồn đầu kỳ")
 
-        conn.commit()
-        print("\nHoàn tất seed demo.")
-        print("Tài khoản demo:")
-        print(f"  - an.nguyen / {DEMO_PASSWORD}  (Org_Manager, ORG001)  [mật khẩu lấy từ DEMO_PASSWORD hoặc sinh ngẫu nhiên]")
-        print(f"  - binh.tran / {DEMO_PASSWORD}  (Org_Staff, ORG001)")
-        print("  - admin / admin123            (Admin)")
-    except Exception:
-        if conn:
-            conn.rollback()
-        raise
-    finally:
-        if cur:
-            cur.close()
-        if conn:
-            conn.close()
+    s.call("admin", "post", "/api/organizations", json={
+        "OrganizationID": ORG_CODE, "OrganizationName": "Công ty TNHH ABC", "TaxCode": "0301234567",
+        "Address": "12 Lê Lợi, Quận 1, TP. Hồ Chí Minh", "Representative": "Nguyễn Văn An",
+        "RepresentativePhone": "0912345678", "RepresentativeEmail": "contact@abc.vn"})
+    # Manager đầu tiên của tổ chức do admin tạo trực tiếp (API thành viên cần một manager sẵn có)
+    conn = get_connection()
+    cur = conn.cursor(dictionary=True)
+    cur.execute("SELECT id FROM customer WHERE code=%s", (ORG_CODE,))
+    org_pk = cur.fetchone()["id"]
+    pw_hash = bcrypt.hashpw(DEMO_PASSWORD.encode(), bcrypt.gensalt(12)).decode()
+    cur.execute(
+        "INSERT INTO app_user (username, password_hash, account_type, role_code, customer_id, full_name, position_title) "
+        "VALUES ('an.nguyen', %s, 'customer', 'org_manager', %s, 'Nguyễn Văn An', 'Giám đốc mua hàng')",
+        (pw_hash, org_pk))
+    conn.commit()
+    cur.close(); conn.close()
+    s.login("manager", "an.nguyen", DEMO_PASSWORD)
+    s.call("manager", "post", "/api/organizations/members",
+           json={"Username": "binh.tran", "Password": DEMO_PASSWORD, "FullName": "Trần Thị Bình",
+                 "Position": "Chuyên viên mua hàng"})
+    s.login("staff", "binh.tran", DEMO_PASSWORD)
+    print(f"  + tổ chức {ORG_CODE} và 2 tài khoản (an.nguyen, binh.tran)")
+
+    # CPR: nhân viên lập Nháp -> manager duyệt nội bộ -> admin duyệt -> chuyển đơn
+    cpr1 = s.call("staff", "post", "/api/customer-purchase-requests", json={
+        "Items": [{"ProductID": "P001", "Quantity": 2}, {"ProductID": "P004", "Quantity": 5}],
+        "Note": "Bổ sung thiết bị cho dây chuyền sản xuất số 2"})["CPRID"]
+    s.call("manager", "patch", f"/api/customer-purchase-requests/{cpr1}/status", json={"Status": "Submitted"})
+    cpr2 = s.call("manager", "post", "/api/customer-purchase-requests", json={
+        "Items": [{"ProductID": "P002", "Quantity": 20}, {"ProductID": "P003", "Quantity": 100}],
+        "Note": "Đơn hàng nguyên vật liệu và bao bì quý IV"})["CPRID"]
+    s.call("admin", "patch", f"/api/customer-purchase-requests/{cpr2}/status", json={"Status": "Approved"})
+    cpr3 = s.call("manager", "post", "/api/customer-purchase-requests", json={
+        "Items": [{"ProductID": "P005", "Quantity": 50}, {"ProductID": "P006", "Quantity": 30}],
+        "Note": "Nhu cầu thép và vật tư đóng gói"})["CPRID"]
+    s.call("admin", "patch", f"/api/customer-purchase-requests/{cpr3}/status", json={"Status": "Approved"})
+    order_pending = s.call("admin", "post", f"/api/customer-purchase-requests/{cpr3}/convert")["OrderIDs"][0]
+    print(f"  + CPR {cpr1} (Submitted), {cpr2} (Approved), {cpr3} (Converted -> {order_pending} Pending)")
+
+    # Một đơn đã hoàn tất để có dữ liệu trả hàng
+    done = s.call("admin", "post", "/api/orders", json={
+        "OrderDate": "2026-01-05", "ProductID": "P001", "Quantity": 2, "CustomerID": ORG_CODE,
+        "PaymentMethod": "Chuyển khoản"})["OrderID"]
+    s.call("admin", "patch", f"/api/orders/{done}/status", json={"Status": "Accepted"})
+    s.call("admin", "patch", f"/api/orders/{done}/status", json={"Status": "Completed"})
+    rtn_pending = s.call("manager", "post", "/api/returns", json={
+        "OriginalOrderID": done, "Quantity": 1, "Reason": "Động cơ có tiếng ồn bất thường khi chạy thử"})["ReturnID"]
+    rtn_done = s.call("manager", "post", "/api/returns", json={
+        "OriginalOrderID": done, "Quantity": 1, "Reason": "Sai quy cách so với đơn đặt hàng"})["ReturnID"]
+    s.call("admin", "patch", f"/api/returns/{rtn_done}/status", json={"Status": "Approved"})
+    s.call("admin", "post", f"/api/returns/{rtn_done}/receive", json={})
+    print(f"  + đơn {done} (Completed), trả hàng {rtn_pending} (Pending), {rtn_done} (Received)")
+
+    # Mua hàng: PR -> PO -> nhận một phần; PO nhận đủ; PO đã gửi chờ giao
+    pr1 = s.call("admin", "post", "/api/purchase-requisitions", json={
+        "Items": [{"ProductID": "P001", "Quantity": 5}], "Reason": "Mua động cơ bổ sung", "WarehouseID": "W001"})["PRID"]
+    s.call("admin", "patch", f"/api/purchase-requisitions/{pr1}/status", json={"Status": "Approved"})
+    po1 = s.call("admin", "post", "/api/purchase-orders", json={"PRID": pr1, "SupplierID": "S002"})["POID"]
+    s.call("admin", "post", f"/api/purchase-orders/{po1}/receipts",
+           json={"Items": [{"ProductID": "P001", "QuantityReceived": 3}], "Notes": "Nhận đợt 1, còn 2 chiếc chờ giao"})
+    po2 = s.call("admin", "post", "/api/purchase-orders", json={
+        "SupplierID": "S005", "Items": [{"ProductID": "P003", "Quantity": 500}], "WarehouseID": "W001"})["POID"]
+    s.call("admin", "patch", f"/api/purchase-orders/{po2}/receive")
+    po3 = s.call("admin", "post", "/api/purchase-orders", json={
+        "SupplierID": "S004", "Items": [{"ProductID": "P004", "Quantity": 30}], "WarehouseID": "W001"})["POID"]
+    s.call("admin", "patch", f"/api/purchase-orders/{po3}/status", json={"Status": "Sent"})
+    s.call("admin", "post", "/api/purchase-requisitions", json={
+        "Items": [{"ProductID": "P004", "Quantity": 20}, {"ProductID": "P006", "Quantity": 10}],
+        "Reason": "Thiết bị điện tử phục vụ bảo trì", "WarehouseID": "W002"})
+    print(f"  + PR/PO/GRN: {po1} (nhận một phần), {po2} (đã nhận đủ), {po3} (đã gửi NCC)")
+
+    # Kiểm kê kho miền Bắc, không lệch
+    st = s.call("admin", "post", "/api/stocktake-sessions", json={"WarehouseID": "W002"})["SessionID"]
+    detail = s.call("admin", "get", f"/api/stocktake-sessions/{st}")
+    s.call("admin", "patch", f"/api/stocktake-sessions/{st}/items", json={"Items": [
+        {"ProductID": i["ProductID"], "ActualQuantity": i["SystemQuantity"]} for i in detail["items"]]})
+    s.call("admin", "patch", f"/api/stocktake-sessions/{st}/complete")
+    print(f"  + kiểm kê {st} (Completed)")
+
+    print("\nHoàn tất seed demo. Tài khoản:")
+    print(f"  - an.nguyen / {DEMO_PASSWORD}  (org_manager, {ORG_CODE})")
+    print(f"  - binh.tran / {DEMO_PASSWORD}  (org_staff, {ORG_CODE})")
+    if created_admin:
+        print(f"  - admin / {ADMIN_PASSWORD}  (admin)  [vừa tạo — ghi lại ngay, sẽ không hiển thị lần nữa]")
+    print("Mật khẩu chỉ có trong lần chạy này nếu không đặt DEMO_PASSWORD/ADMIN_PASSWORD; hãy đổi sau khi dùng.")
 
 
 if __name__ == "__main__":

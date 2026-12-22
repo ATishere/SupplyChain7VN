@@ -43,7 +43,7 @@ Lưu ý: biến `REACT_APP_*` được nhúng vào bundle lúc build, nên đổ
 
 | Biến | Dùng cho | Ghi chú |
 |---|---|---|
-| `DEMO_PASSWORD` | `seed_b2b_demo.py`, `smoke_test_b2b.py` | Nếu không đặt, seed sinh mật khẩu ngẫu nhiên và in ra một lần |
+| `DEMO_PASSWORD` | `seed_b2b_demo.py` | Nếu không đặt, seed sinh mật khẩu ngẫu nhiên và in ra một lần |
 | `DB_*` | seed và test trên DB thật | Đừng trỏ script vào DB production |
 
 ## Việc anh cần làm trên dashboard (theo thứ tự)
