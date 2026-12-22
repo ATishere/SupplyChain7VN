@@ -6,12 +6,17 @@ const pick = (row, keys) => Object.fromEntries(
 
 // Backend từ chối mọi trường ngoài danh sách (*_ALLOWED_UPDATE / ORDER_ALLOWED_CREATE),
 // nên không được gửi nguyên dòng GET.
-export const orderUpdatePayload = (form) =>
-  pick(form, ["OrderDate", "Bill", "CustomerID", "ProductID", "Quantity", "VatRate", "PaymentMethod"]);
+export const orderUpdatePayload = (form) => {
+  const payload = pick(form, ["OrderDate", "Bill", "CustomerID", "ProductID", "Quantity", "VatRate", "PaymentMethod"]);
+  // Không có khóa = giữ nguyên; ô để trống = xóa ngày yêu cầu (null).
+  if (form.RequestedDate !== undefined) payload.RequestedDate = form.RequestedDate || null;
+  return payload;
+};
 
 export const orderCreatePayload = (form) => {
   // Mã đơn do server sinh: không bao giờ gửi OrderID.
   const payload = pick(form, ["OrderDate", "Bill", "CustomerID", "ProductID", "Quantity", "VatRate", "VatAmount", "PaymentMethod"]);
+  if (form.RequestedDate) payload.RequestedDate = form.RequestedDate;
   return { ...payload, Status: "Pending" };
 };
 

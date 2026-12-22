@@ -7,6 +7,8 @@ import {
   StatusBadge, EmptyState, SkeletonRow, SkeletonCard,
   TableHeader, ColdStartBanner, askConfirm, showToast,
 } from "../../components/ui";
+import { PromiseModal } from "../../components/orders/PromiseModal";
+import { todayIso } from "../../utils/promise";
 import { ReturnModal } from "../../components/orders/ReturnModal";
 import { ChangePasswordModal } from "../../components/account/ChangePasswordModal";
 import { productSummary } from "../../utils/orders";
@@ -30,6 +32,8 @@ export const CustomerPortal = ({ onBack }) => {
   const [requesting, setRequesting] = useState(null);
   const [stock, setStock] = useState({});
   const [qtyById, setQtyById] = useState({});
+  const [dateById, setDateById] = useState({});
+  const [promiseTarget, setPromiseTarget] = useState(null);
   const [profileForm, setProfileForm] = useState({ ContactNumber: "", Address: "" });
   const [savingProfile, setSavingProfile] = useState(false);
   const [cancelling, setCancelling] = useState(null);
@@ -125,9 +129,11 @@ export const CustomerPortal = ({ onBack }) => {
         OrderDate: new Date().toISOString().split("T")[0],
         ProductID: product.ProductID,
         Quantity: qty,
+        RequestedDate: dateById[product.ProductID] || undefined,
       });
       showToast(`Đã gửi yêu cầu ${qty} "${product.ProductName}"! Admin sẽ xem xét.`);
       setQtyById(q => ({ ...q, [product.ProductID]: 1 }));
+      setDateById(d => ({ ...d, [product.ProductID]: "" }));
       loadOrders(customer.CustomerID);
       setTab("orders");
     } catch (e) {
@@ -312,6 +318,11 @@ export const CustomerPortal = ({ onBack }) => {
                           style={{ width: 84, padding: "6px 10px", fontSize: 13, textAlign: "right" }}
                         />
                       </div>
+                      <div style={{ marginBottom: 10 }}>
+                        <label htmlFor={`date-${p.ProductID}`} style={{ display: "block", fontSize: 12, color: "var(--text-muted)", marginBottom: 4 }}>Ngày muốn nhận (không bắt buộc)</label>
+                        <input id={`date-${p.ProductID}`} type="date" className="glass-input" min={todayIso()} value={dateById[p.ProductID] || ""} disabled={outOfStock || isRequesting}
+                          onChange={e => setDateById(d => ({ ...d, [p.ProductID]: e.target.value }))} />
+                      </div>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, fontSize: 13 }}>
                         <span style={{ color: "var(--text-muted)" }}>Tổng tiền tạm tính</span>
                         <span className="tabular-nums" style={{ fontWeight: 700 }}>{fmtVnd(lineTotal)}</span>
@@ -352,7 +363,10 @@ export const CustomerPortal = ({ onBack }) => {
                           <td style={{ padding: "12px 16px", color: "var(--text-muted)" }}>{o.OrderDate}</td>
                           <td className="tabular-nums" style={{ padding: "12px 16px", fontWeight: 700 }}>{fmtVnd(o.Bill)}</td>
                           <td style={{ padding: "12px 16px" }}><StatusBadge status={o.Status} /></td>
-                          <td style={{ padding: "12px 16px" }}>
+                          <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}>
+                            {!["Rejected", "Cancelled"].includes(o.Status) && (
+                              <button type="button" className="btn-teal" onClick={() => setPromiseTarget(o)} style={{ padding: "5px 12px", fontSize: 12, marginRight: 8 }}>Ngày giao</button>
+                            )}
                             {o.Status === "Pending" ? (
                               <button type="button" className="btn-danger" onClick={() => cancelOrder(o)} disabled={cancelling === o.OrderID} style={{ padding: "5px 12px", fontSize: 12 }}>
                                 {cancelling === o.OrderID ? "Đang hủy..." : "Hủy đơn"}
@@ -444,6 +458,8 @@ export const CustomerPortal = ({ onBack }) => {
       </main>
 
       {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} onDone={onBack} />}
+
+      {promiseTarget && <PromiseModal order={promiseTarget} products={products} onClose={() => setPromiseTarget(null)} />}
 
       {returnTarget && (
         <ReturnModal

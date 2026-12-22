@@ -81,7 +81,7 @@ jobs:
           python db_v2/migrate.py
           python seed_b2b_demo.py > /dev/null
           python seed_b2b_demo.py | grep -q "bỏ qua seed"
-          for v in "v_stock_reconciliation WHERE drift<>0" v_over_received v_over_returned v_over_shipped v_sod_violations; do
+          for v in "v_stock_reconciliation WHERE drift<>0" "v_reservation_reconciliation WHERE drift<>0" v_over_received v_over_returned v_over_shipped v_sod_violations; do
             n="$(run_sql -N -B supplychain7vn -e "SELECT COUNT(*) FROM $v")"
             echo "$v = $n"; [ "$n" = "0" ]
           done

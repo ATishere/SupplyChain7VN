@@ -11,6 +11,8 @@ import os
 import secrets
 import sys
 import threading
+import time
+from datetime import date, timedelta
 
 import pytest
 
@@ -194,6 +196,12 @@ def test_procurement_cycle(env):
 
 
 # ── 4. Bán hàng B2B: CPR -> đơn -> xuất kho + hóa đơn -> hoàn tất -> trả hàng ──
+def sellable(env):
+    """Tồn còn bán được (on_hand - reserved) theo sản phẩm: duyệt đơn chỉ GIỮ hàng."""
+    rows = call(env, "admin", "get", "/api/inventory").get_json()
+    return {i["ProductID"]: i["AvailableToSell"] for i in rows}
+
+
 def test_sales_cycle(env):
     org = lambda m, p, **kw: call(env, "org", m, p, **kw)
     c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
@@ -223,12 +231,13 @@ def test_sales_cycle(env):
     assert c("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"}).status_code == 403      # admin tự chuyển đơn
     r = call(env, "boss", "patch", f"/api/orders/{order}/status", json={"Status": "Accepted"})
     assert r.status_code == 200, r.get_json()
-    inv = {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}
-    assert inv == {"P-T1": 18, "P-T2": 15}
+    assert sellable(env) == {"P-T1": 18, "P-T2": 15}
+    on_hand = {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}
+    assert on_hand == {"P-T1": 30, "P-T2": 20}          # chưa trừ kho cho tới khi Completed
     o = org("get", "/api/orders").get_json()[0]
     assert o["Status"] == "Accepted" and o["InvoiceNumber"]
     ship = sql(env, "SELECT COUNT(*) n FROM sales_shipment s JOIN sales_order o ON o.id=s.order_id WHERE o.code=%s", (order,))
-    assert ship[0]["n"] == 1
+    assert ship[0]["n"] == 0                               # phiếu xuất lập lúc Completed
 
     # đơn thứ hai vượt tồn -> 409 và không đổi gì
     r = c("post", "/api/orders", json={"OrderDate": "2026-01-02", "ProductID": "P-T1", "Quantity": 500,
@@ -236,23 +245,26 @@ def test_sales_cycle(env):
     assert r.status_code == 201
     big = r.get_json()["OrderID"]
     assert call(env, "boss", "patch", f"/api/orders/{big}/status", json={"Status": "Accepted"}).status_code == 409
-    assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()} == {"P-T1": 18, "P-T2": 15}
+    assert sellable(env) == {"P-T1": 18, "P-T2": 15}
     assert c("delete", f"/api/orders/{big}").status_code == 200
 
     # hủy đơn đã duyệt (admin) -> hoàn kho + hủy hóa đơn; khách không được hủy đơn đã duyệt
     r = c("post", "/api/orders", json={"OrderDate": "2026-01-03", "ProductID": "P-T2", "Quantity": 4, "CustomerID": "ORG-T1"})
     cancel_me = r.get_json()["OrderID"]
     assert call(env, "boss", "patch", f"/api/orders/{cancel_me}/status", json={"Status": "Accepted"}).status_code == 200
-    assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}["P-T2"] == 11
+    assert sellable(env)["P-T2"] == 11
     assert org("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Cancelled"}).status_code == 403
     assert c("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Cancelled"}).status_code == 200
-    assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}["P-T2"] == 15
+    assert sellable(env)["P-T2"] == 15
     assert sql(env, "SELECT i.status s FROM sales_invoice i JOIN sales_order o ON o.id=i.order_id WHERE o.code=%s",
                (cancel_me,))[0]["s"] == "Cancelled"
     assert c("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Accepted"}).status_code == 409   # trạng thái cuối
 
     # hoàn tất -> trả hàng
     assert c("patch", f"/api/orders/{order}/status", json={"Status": "Completed"}).status_code == 200
+    assert sql(env, "SELECT COUNT(*) n FROM sales_shipment s JOIN sales_order o ON o.id=s.order_id WHERE o.code=%s",
+               (order,))[0]["n"] == 1
+    assert sellable(env) == {"P-T1": 18, "P-T2": 15}
     r = org("post", "/api/returns", json={"OriginalOrderID": order, "Quantity": 2, "Reason": "Lỗi"})
     assert r.status_code == 400 and "ProductID" in r.get_json()["error"]               # đơn 2 dòng cần chỉ rõ sản phẩm
     r = org("post", "/api/returns", json={"OriginalOrderID": order, "ProductID": "P-T1", "Quantity": 2, "Reason": "Lỗi"})
@@ -468,7 +480,7 @@ def test_order_detail(env):
     body = r.get_json()
     items = body.pop("Items")
     assert body == listed and body["InvoiceNumber"]
-    assert set(items[0]) == {"LineNo", "ProductID", "ProductName", "Unit", "Quantity", "UnitPrice", "VatRate",
+    assert set(items[0]) == {"LineID", "LineNo", "ProductID", "ProductName", "Unit", "Quantity", "UnitPrice", "VatRate",
                              "LineAmount", "VatAmount", "ReturnedQuantity"}
     assert [(i["ProductID"], i["Quantity"], i["LineAmount"], i["VatAmount"], i["ReturnedQuantity"]) for i in items] \
         == [("P-T1", 12, 1200000.0, 120000.0, 2), ("P-T2", 5, 250000.0, 25000.0, 0)]
@@ -544,6 +556,7 @@ def test_admin_provisions_accounts(env):
     assert [u["Username"] for u in users] == ["s1.mgr"] and "PasswordHash" not in users[0]
     assert c("put", "/api/admin/users/admin", json={"Status": "Inactive"}).status_code == 403
     assert c("put", "/api/admin/users/s1.admin", json={"Password": PW1 + "x"}).status_code == 403
+    time.sleep(1.1)   # password_changed_at chính xác tới giây: token cấp cùng giây vẫn được nhận
     assert c("put", "/api/admin/users/s1.mgr", json={"Password": PW1 + "x"}).status_code == 200
     assert call(env, "s1_mgr", "get", "/api/orders").status_code == 401        # token cũ bị thu hồi
     _as(env, "s1_mgr", "s1.mgr", PW1 + "x")
@@ -741,4 +754,362 @@ def test_migrations_are_recorded_once(env):
 
 def test_invariants_after_stage1(env):
     assert sql(env, "SELECT * FROM v_stock_reconciliation WHERE drift <> 0") == []
+    assert sql(env, "SELECT * FROM v_sod_violations") == []
+
+
+# ── 9. Giai đoạn 2: giữ hàng, ngày PO, ATP, lời hứa, PR thiếu hụt ─────────
+def day(offset):
+    return (date.today() + timedelta(days=offset)).isoformat()
+
+
+def adm(env, method, path, ok=(200, 201), **kw):
+    r = call(env, "admin", method, path, **kw)
+    assert r.status_code in ok, (method, path, r.status_code, r.get_json())
+    return r.get_json()
+
+
+def status(env, oid, value, who="boss"):
+    return call(env, who, "patch", f"/api/orders/{oid}/status", json={"Status": value})
+
+
+def s2_product(env, sku, stock=0, warehouses=("W-S2A",)):
+    adm(env, "post", "/api/products", json={"ProductID": sku, "ProductName": sku, "Category": "S2",
+                                           "UnitPrice": 1000, "SupplierID": "S-S2", "Unit": "Cái"})
+    if stock:
+        adm(env, "post", "/api/inventory", json={"ProductID": sku, "WarehouseID": warehouses[0],
+                                                 "QuantityAvailable": stock})
+
+
+def s2_order(env, sku, qty, **extra):
+    return adm(env, "post", "/api/orders", json={"OrderDate": date.today().isoformat(), "ProductID": sku,
+                                                 "Quantity": qty, "CustomerID": "ORG-T1", **extra})["OrderID"]
+
+
+def s2_po(env, sku, qty, expected=None, send=True):
+    body = {"SupplierID": "S-S2", "WarehouseID": "W-S2A", "Items": [{"ProductID": sku, "Quantity": qty}]}
+    if expected:
+        body["ExpectedDate"] = expected
+    poid = adm(env, "post", "/api/purchase-orders", json=body)["POID"]
+    if send:
+        adm(env, "patch", f"/api/purchase-orders/{poid}/status", json={"Status": "Sent"})
+    return poid
+
+
+def assert_reservations_clean(env):
+    assert sql(env, "SELECT * FROM v_reservation_reconciliation WHERE drift <> 0") == []
+    assert sql(env, "SELECT * FROM v_stock_reconciliation WHERE drift <> 0") == []
+    assert sql(env, "SELECT * FROM stock_balance WHERE reserved < 0 OR reserved > on_hand") == []
+
+
+def balance(env, sku):
+    row = sql(env, "SELECT SUM(on_hand) h, SUM(reserved) r FROM stock_balance b JOIN product p ON p.id=b.product_id "
+                   "WHERE p.sku=%s", (sku,))[0]
+    return int(row["h"] or 0), int(row["r"] or 0)
+
+
+def test_s2_setup(env):
+    for user in ("admin", "boss"):
+        env["state"][user] = login(env, user, ADMIN_PW).get_json()["access_token"]
+    adm(env, "post", "/api/admin/users", json={"Username": "s2.mgr", "Password": ORG_PW + "-s2", "FullName": "S2",
+                                              "Role": "org_manager", "CustomerID": "ORG-T1"})
+    env["state"]["org"] = login(env, "s2.mgr", ORG_PW + "-s2").get_json()["access_token"]
+    adm(env, "post", "/api/suppliers", json={"SupplierID": "S-S2", "SupplierName": "NCC S2",
+                                             "ContactNumber": "1", "Location": "HN"})
+    for wid in ("W-S2A", "W-S2B"):
+        adm(env, "post", "/api/warehouses", json={"WarehouseID": wid, "WarehouseName": wid, "Location": "HN",
+                                                  "Capacity": 100000})
+    rows = adm(env, "get", "/api/suppliers")
+    assert next(r for r in rows if r["SupplierID"] == "S-S2")["OnTimeRate"] is None    # K28: chưa có dữ liệu
+
+
+def test_s2_reserve_consume_release(env):
+    s2_product(env, "S2-R", 6)
+    adm(env, "post", "/api/inventory", json={"ProductID": "S2-R", "WarehouseID": "W-S2B", "QuantityAvailable": 4})
+    order = s2_order(env, "S2-R", 8)
+    assert status(env, order, "Accepted").status_code == 200
+    assert balance(env, "S2-R") == (10, 8)
+    detail = adm(env, "get", f"/api/orders/{order}")
+    assert sorted(r["Quantity"] for r in detail["Reservations"]) == [2, 6]
+    # mọi đường ghi kho không được làm tồn thấp hơn phần đang giữ
+    inv = next(i for i in adm(env, "get", "/api/inventory") if i["ProductID"] == "S2-R" and i["WarehouseID"] == "W-S2A")
+    r = call(env, "admin", "post", "/api/inventory/adjust",
+             json={"InventoryID": inv["InventoryID"], "NewQuantity": 5, "Reason": "Kiểm kê"})
+    assert r.status_code == 409 and "giữ" in r.get_json()["error"]
+    r = call(env, "admin", "put", f"/api/inventory/{inv['InventoryID']}",
+             json={"ProductID": "S2-R", "WarehouseID": "W-S2A", "QuantityAvailable": 0})
+    assert r.status_code == 409
+    sid = adm(env, "post", "/api/stocktake-sessions", json={"WarehouseID": "W-S2A"})["SessionID"]
+    adm(env, "patch", f"/api/stocktake-sessions/{sid}/items",
+        json={"Items": [{"ProductID": "S2-R", "ActualQuantity": 1}]})
+    assert call(env, "admin", "patch", f"/api/stocktake-sessions/{sid}/complete").status_code == 409
+    adm(env, "patch", f"/api/stocktake-sessions/{sid}/items",
+        json={"Items": [{"ProductID": "S2-R", "ActualQuantity": 6}]})
+    adm(env, "patch", f"/api/stocktake-sessions/{sid}/complete")
+    assert balance(env, "S2-R") == (10, 8)
+    assert_reservations_clean(env)
+    # hủy => nhả, không sinh bút toán kho
+    assert status(env, order, "Cancelled", "admin").status_code == 200
+    assert balance(env, "S2-R") == (10, 0)
+    assert sql(env, "SELECT COUNT(*) n FROM stock_movement m JOIN product p ON p.id=m.product_id "
+                    "WHERE p.sku='S2-R' AND m.movement_type IN ('SalesIssue','IssueReversal')")[0]["n"] == 0
+    # hoàn tất => trừ kho, lập phiếu xuất
+    order = s2_order(env, "S2-R", 7)
+    assert status(env, order, "Accepted").status_code == 200
+    assert status(env, order, "Processing").status_code == 200
+    assert status(env, order, "Completed").status_code == 200
+    assert status(env, order, "Completed").status_code == 200                       # lặp lại không trừ hai lần
+    assert balance(env, "S2-R") == (3, 0)
+    assert_reservations_clean(env)
+
+
+def test_s2_legacy_accepted_order_keeps_old_behaviour(env):
+    """Đơn duyệt trước migration: đã trừ kho lúc Accept, không có reservation."""
+    s2_product(env, "S2-L", 10)
+    done, cancel = s2_order(env, "S2-L", 2), s2_order(env, "S2-L", 3)
+    conn = env["get_connection"]()
+    cur = conn.cursor(dictionary=True)
+    import app as app_module
+    with app_module.app.test_request_context():
+        for code in (done, cancel):
+            cur.execute("SELECT o.id order_id, i.id item_id, i.product_id, i.quantity FROM sales_order o "
+                        "JOIN sales_order_item i ON i.order_id=o.id WHERE o.code=%s", (code,))
+            row = cur.fetchone()
+            cur.execute("SELECT warehouse_id FROM stock_balance WHERE product_id=%s", (row["product_id"],))
+            wid = cur.fetchone()["warehouse_id"]
+            ship = app_module.next_code(cur, "SHP", "SHP")
+            cur.execute("INSERT INTO sales_shipment (code, order_id, warehouse_id) VALUES (%s,%s,%s)",
+                        (ship, row["order_id"], wid))
+            ship_pk = cur.lastrowid
+            cur.execute("INSERT INTO sales_shipment_item VALUES (%s,%s,%s,%s)",
+                        (ship_pk, row["order_id"], row["item_id"], row["quantity"]))
+            app_module.stock_change(cur, row["product_id"], wid, -row["quantity"], "SalesIssue",
+                                    "SalesShipment", ship_pk)
+            cur.execute("UPDATE sales_order SET status='Accepted' WHERE id=%s", (row["order_id"],))
+    conn.commit()
+    conn.close()
+    assert balance(env, "S2-L") == (5, 0)
+    assert status(env, done, "Completed").status_code == 200
+    assert balance(env, "S2-L") == (5, 0)                                          # không trừ lại
+    assert status(env, cancel, "Cancelled", "admin").status_code == 200
+    assert balance(env, "S2-L") == (8, 0)                                          # hoàn kho
+    assert_reservations_clean(env)
+
+
+def _race(env, jobs):
+    barrier, results = threading.Barrier(len(jobs)), [None] * len(jobs)
+
+    def run(i, who, method, path, body):
+        client = env["client"].application.test_client()
+        barrier.wait()
+        r = getattr(client, method)(path, headers=hdr(env, who), json=body)
+        results[i] = (r.status_code, r.get_json())
+
+    workers = [threading.Thread(target=run, args=(i, *job)) for i, job in enumerate(jobs)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    return results
+
+
+@pytest.mark.parametrize("attempt", range(12))
+def test_s2_last_unit_has_exactly_one_winner(env, attempt):
+    sku = f"S2-C{attempt}"
+    s2_product(env, sku, 1)
+    orders = [s2_order(env, sku, 1) for _ in range(2 if attempt < 8 else 5)]
+    results = _race(env, [("boss", "patch", f"/api/orders/{o}/status", {"Status": "Accepted"}) for o in orders])
+    assert sorted(code for code, _ in results) == [200] + [409] * (len(orders) - 1), results
+    assert balance(env, sku) == (1, 1)
+    assert_reservations_clean(env)
+
+
+def test_s2_concurrent_accept_cancel_complete_and_adjust(env):
+    s2_product(env, "S2-X", 30)
+    s2_product(env, "S2-Y", 30)
+    inv = next(i for i in adm(env, "get", "/api/inventory") if i["ProductID"] == "S2-X")
+    held = [s2_order(env, "S2-X", 3) for _ in range(4)]
+    for o in held:
+        assert status(env, o, "Accepted").status_code == 200
+    fresh = [s2_order(env, sku, 7) for sku in ("S2-X", "S2-Y", "S2-X", "S2-Y", "S2-X")]
+    jobs = [("boss", "patch", f"/api/orders/{o}/status", {"Status": "Accepted"}) for o in fresh]
+    jobs += [("admin", "patch", f"/api/orders/{o}/status", {"Status": v})
+             for o, v in zip(held, ("Cancelled", "Completed", "Cancelled", "Completed"))]
+    jobs.append(("admin", "post", "/api/inventory/adjust",
+                 {"InventoryID": inv["InventoryID"], "NewQuantity": 25, "Reason": "Kiểm kê"}))
+    # cùng lúc: hứa giao, sửa đơn, nhận hàng, đổi ngày, xóa đơn trên cùng hai sản phẩm
+    po = s2_po(env, "S2-X", 40, day(5))
+    edit, drop, promise = (s2_order(env, "S2-Y", 1), s2_order(env, "S2-X", 1), s2_order(env, "S2-X", 9))
+    adm(env, "post", f"/api/orders/{drop}/promise", json={})
+    jobs += [("admin", "post", f"/api/orders/{promise}/promise", {}),
+             ("admin", "put", f"/api/orders/{edit}", {"OrderDate": date.today().isoformat(), "CustomerID": "ORG-T1",
+                                                      "ProductID": "S2-X", "Quantity": 2, "PaymentMethod": "Tiền mặt"}),
+             ("admin", "delete", f"/api/orders/{drop}", None),
+             ("admin", "post", f"/api/purchase-orders/{po}/receipts",
+              {"Items": [{"ProductID": "S2-X", "QuantityReceived": 10}]}),
+             ("admin", "patch", f"/api/purchase-orders/{po}/expected-date",
+              {"ExpectedDate": day(8), "Reason": "dời"})]
+    results = _race(env, jobs)
+    assert all(code in (200, 201, 409) for code, _ in results), results
+    assert not [b for _, b in results if "thử lại" in str(b.get("error", ""))], results     # không deadlock
+    assert_reservations_clean(env)
+
+
+@pytest.mark.parametrize("attempt", range(5))
+def test_s2_two_promises_for_the_last_unit(env, attempt):
+    sku = f"S2-Q{attempt}"
+    s2_product(env, sku, 1)
+    orders = [s2_order(env, sku, 1) for _ in range(2)]
+    results = _race(env, [("admin", "post", f"/api/orders/{o}/promise", {}) for o in orders])
+    assert sorted(str(body["PromisedDate"]) for _, body in results) == sorted([day(0), "None"]), results
+
+
+def test_s2_bigger_quantity_keeps_only_the_old_place_in_line(env):
+    s2_product(env, "S2-Z", 10)
+    first, second = s2_order(env, "S2-Z", 4), s2_order(env, "S2-Z", 6)
+    for o in (first, second):
+        assert adm(env, "post", f"/api/orders/{o}/promise", json={})["PromisedDate"] == day(0)
+    adm(env, "put", f"/api/orders/{first}", json={"OrderDate": date.today().isoformat(), "CustomerID": "ORG-T1",
+                                                  "ProductID": "S2-Z", "Quantity": 7, "PaymentMethod": "Tiền mặt"})
+    assert adm(env, "get", f"/api/orders/{second}/promise")["PromisedDate"] == day(0)
+    view = adm(env, "get", f"/api/orders/{first}/promise")
+    assert view["PromisedDate"] is None and view["Lines"][0]["Revisions"][-1]["FromStock"] == 4
+
+
+def test_s2_requested_date_and_stable_line(env):
+    s2_product(env, "S2-E", 5)
+    order = s2_order(env, "S2-E", 2, RequestedDate=day(10))
+    line = adm(env, "get", f"/api/orders/{order}")["Items"][0]["LineID"]
+    body = {"OrderDate": date.today().isoformat(), "CustomerID": "ORG-T1", "ProductID": "S2-E", "Quantity": 4,
+            "PaymentMethod": "Tiền mặt"}
+    adm(env, "put", f"/api/orders/{order}", json=body)
+    after = adm(env, "get", f"/api/orders/{order}")
+    assert after["Items"][0]["LineID"] == line and after["RequestedDate"] == day(10)   # không gửi => giữ
+    adm(env, "put", f"/api/orders/{order}", json={**body, "RequestedDate": None})
+    assert adm(env, "get", f"/api/orders/{order}")["RequestedDate"] is None
+    assert call(env, "admin", "put", f"/api/orders/{order}",
+                json={**body, "RequestedDate": day(-5)}).status_code == 400
+    cpr = call(env, "org", "post", "/api/customer-purchase-requests",
+               json={"Items": [{"ProductID": "S2-E", "Quantity": 1}], "RequestedDate": day(7)}).get_json()["CPRID"]
+    adm(env, "patch", f"/api/customer-purchase-requests/{cpr}/status", json={"Status": "Approved"})
+    converted = adm(env, "post", f"/api/customer-purchase-requests/{cpr}/convert")["OrderIDs"][0]
+    assert adm(env, "get", f"/api/orders/{converted}")["RequestedDate"] == day(7)
+
+
+def test_s2_atp_sources_and_exclusions(env):
+    s2_product(env, "S2-A", 10)
+    good = s2_po(env, "S2-A", 20, day(5))
+    unsent = s2_po(env, "S2-A", 100, day(1), send=False)
+    undated = s2_po(env, "S2-A", 100)
+    overdue = s2_po(env, "S2-A", 100, day(2))
+    conn = env["get_connection"]()
+    cur = conn.cursor()
+    cur.execute("UPDATE purchase_order SET order_date=%s, expected_date=%s WHERE code=%s", (day(-9), day(-1), overdue))
+    conn.commit()
+    conn.close()
+    atp = adm(env, "get", "/api/atp?product_id=S2-A&quantity=25&requested_date=" + day(5))
+    assert (atp["AvailableNow"], atp["EarliestDate"], atp["Shortage"], atp["MeetsRequestedDate"]) == (10, day(5), 0, True)
+    reasons = {x["POID"]: x["ReasonCode"] for x in atp["Sources"] if x["Type"] == "PurchaseOrder"}
+    assert reasons == {good: None, unsent: "NOT_SENT", undated: "NO_DATE", overdue: "OVERDUE"}
+    short = adm(env, "get", "/api/atp?product_id=S2-A&quantity=31")
+    assert (short["EarliestDate"], short["Shortage"]) == (None, 1)
+    assert call(env, "org", "get", "/api/atp?product_id=S2-A").status_code == 403
+
+
+def test_s2_promise_follows_supply_changes(env):
+    s2_product(env, "S2-P", 2)
+    po = s2_po(env, "S2-P", 10, day(5))
+    order = s2_order(env, "S2-P", 8, RequestedDate=day(6))
+    view = adm(env, "post", f"/api/orders/{order}/promise", json={})
+    line = view["Lines"][0]
+    assert (view["PromisedDate"], line["Status"], line["Late"]) == (day(5), "Confirmed", False)
+    assert (line["Revisions"][0]["FromStock"], line["Revisions"][0]["FromPurchaseOrders"]) == (2, 6)
+    # đơn sau chỉ còn lại 4 đơn vị của PO
+    other = s2_order(env, "S2-P", 5)
+    atp = adm(env, "get", f"/api/orders/{other}/atp")
+    assert (atp["Shortage"], atp["EarliestDate"], atp["Lines"][0]["TotalAvailable"]) == (1, None, 4)
+    # khách chỉ thấy ngày của đơn mình, không thấy nguồn
+    mine = call(env, "org", "get", f"/api/orders/{order}/promise").get_json()
+    assert mine["PromisedDate"] == day(5) and "Revisions" not in mine["Lines"][0] and po not in str(mine)
+    assert call(env, "org", "post", f"/api/orders/{order}/promise", json={}).status_code == 403
+    # NCC dời ngày
+    assert call(env, "admin", "patch", f"/api/purchase-orders/{po}/expected-date",
+                json={"ExpectedDate": day(9)}).status_code == 400                    # thiếu lý do
+    r = adm(env, "patch", f"/api/purchase-orders/{po}/expected-date",
+            json={"ExpectedDate": day(9), "Reason": "NCC thiếu nguyên liệu"})
+    assert r["AffectedPromises"] == [{"OrderID": order, "OldDate": day(5), "NewDate": day(9)}]
+    view = adm(env, "get", f"/api/orders/{order}/promise")
+    assert view["PromisedDate"] == day(9) and view["Lines"][0]["Late"] is True
+    assert len(view["Lines"][0]["Revisions"]) == 2 and "NCC thiếu" in view["Lines"][0]["Revisions"][1]["Reason"]
+    history = adm(env, "get", f"/api/purchase-orders/{po}/expected-date-history")
+    assert [(h["OldDate"], h["NewDate"]) for h in history] == [(day(5), day(9))]
+    assert next(p for p in adm(env, "get", "/api/purchase-orders") if p["POID"] == po)["ExpectedDate"] == day(9)
+    # nhận một phần: nguồn chuyển từ PO sang kho, ngày không đổi; đóng thiếu => mất phần còn lại
+    adm(env, "post", f"/api/purchase-orders/{po}/receipts",
+        json={"Items": [{"ProductID": "S2-P", "QuantityReceived": 3}]})
+    assert adm(env, "get", f"/api/orders/{order}/promise")["PromisedDate"] == day(9)
+    r = adm(env, "post", f"/api/purchase-orders/{po}/close-short", json={"Reason": "NCC hết hàng"})
+    assert r["AffectedPromises"][0]["NewDate"] is None
+    view = adm(env, "get", f"/api/orders/{order}/promise")
+    assert view["PromisedDate"] is None and view["Lines"][0]["Status"] == "NotDetermined"
+    row = next(p for p in adm(env, "get", "/api/purchase-orders") if p["POID"] == po)
+    assert row["ClosedShort"] and row["Status"] == "Received" and row["ReceivedQuantity"] == 3
+    atp = adm(env, "get", "/api/atp?product_id=S2-P")
+    assert {x["ReasonCode"] for x in atp["Sources"] if x["Type"] == "PurchaseOrder"} == {"CLOSED_SHORT"}
+    assert call(env, "admin", "post", f"/api/purchase-orders/{po}/receipts", json={}).status_code == 409
+    env["state"]["s2_short_order"] = order
+
+
+def test_s2_overdue_po_without_event_is_not_shown_as_confirmed(env):
+    s2_product(env, "S2-O")
+    po = s2_po(env, "S2-O", 5, day(3))
+    order = s2_order(env, "S2-O", 5)
+    assert adm(env, "post", f"/api/orders/{order}/promise", json={})["PromisedDate"] == day(3)
+    conn = env["get_connection"]()
+    cur = conn.cursor()
+    cur.execute("UPDATE purchase_order SET order_date=%s, expected_date=%s WHERE code=%s", (day(-9), day(-1), po))
+    conn.commit()
+    conn.close()
+    mine = call(env, "org", "get", f"/api/orders/{order}/promise").get_json()
+    assert mine["PromisedDate"] is None and mine["Lines"][0]["Status"] == "NeedsReconfirmation"
+    assert adm(env, "post", "/api/promises/recompute", json={"ProductID": "S2-O"})["AffectedPromises"][0]["NewDate"] is None
+    rate = next(r for r in adm(env, "get", "/api/suppliers") if r["SupplierID"] == "S-S2")
+    assert rate["OnTimeRate"] < 100 and rate["OnTimeSample"] >= 1                    # PO quá hạn bị tính trễ
+
+
+def test_s2_shortage_requisition_is_not_duplicated(env):
+    s2_product(env, "S2-S", 10)
+    order = s2_order(env, "S2-S", 40)
+    results = _race(env, [("admin", "post", f"/api/orders/{order}/shortage-pr", {})] * 4)
+    assert sorted(code for code, _ in results) == [200, 200, 200, 201], results
+    first = next(body for code, body in results if code == 201)
+    assert first["Lines"][0]["NewQuantity"] == 30
+    prid = first["PRID"]
+    pr = next(p for p in adm(env, "get", "/api/purchase-requisitions") if p["PRID"] == prid)
+    assert pr["Items"][0]["Quantity"] == 30 and pr["Items"][0]["SourceOrderID"] == order
+    # đơn khác không được tính lại lượng tồn mà đơn này đang chờ mua bù
+    other = s2_order(env, "S2-S", 30)
+    assert adm(env, "post", f"/api/orders/{other}/shortage-pr", json={})["Lines"][0]["NewQuantity"] == 30
+    assert call(env, "boss", "patch", f"/api/purchase-requisitions/{prid}/status",
+                json={"Status": "Approved"}).status_code == 200
+    po = adm(env, "post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-S2"})["POID"]
+    again = adm(env, "post", f"/api/orders/{order}/shortage-pr", json={})       # PO chưa gửi: ATP chưa tính
+    assert again["PRID"] is None and again["Lines"][0]["AlreadyRequested"] == 30
+    adm(env, "patch", f"/api/purchase-orders/{po}/status", json={"Status": "Sent"})
+    adm(env, "patch", f"/api/purchase-orders/{po}/expected-date", json={"ExpectedDate": day(4), "Reason": "xác nhận"})
+    assert adm(env, "get", f"/api/orders/{order}/promise")["PromisedDate"] == day(4)
+    assert adm(env, "post", f"/api/orders/{order}/shortage-pr", json={})["Lines"][0]["Shortage"] == 0
+    # khách sửa tăng số lượng: chỉ mua thêm phần tăng, PO đang tính không bị trừ hai lần
+    adm(env, "put", f"/api/orders/{order}", json={"OrderDate": date.today().isoformat(), "CustomerID": "ORG-T1",
+                                                  "ProductID": "S2-S", "Quantity": 50, "PaymentMethod": "Tiền mặt"})
+    assert adm(env, "post", f"/api/orders/{order}/shortage-pr", json={})["Lines"][0]["NewQuantity"] == 10
+    # PR bị từ chối thì phần đó được lập lại
+    rows = adm(env, "get", "/api/purchase-requisitions")
+    last = next(p for p in rows if p["Items"][0]["SourceOrderID"] == order and p["Status"] == "Pending_Approval")
+    adm(env, "patch", f"/api/purchase-requisitions/{last['PRID']}/status", json={"Status": "Rejected"})
+    assert adm(env, "post", f"/api/orders/{order}/shortage-pr", json={})["Lines"][0]["NewQuantity"] == 10
+
+
+def test_invariants_after_stage2(env):
+    assert_reservations_clean(env)
+    assert sql(env, "SELECT * FROM v_over_shipped") == []
     assert sql(env, "SELECT * FROM v_sod_violations") == []

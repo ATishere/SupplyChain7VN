@@ -21,6 +21,7 @@ code nghiệp vụ sinh ra — seed không thể tạo dữ liệu mà app khôn
 import os
 import secrets
 import sys
+from datetime import date, timedelta
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -199,6 +200,34 @@ def main():
         "Items": [{"ProductID": "P004", "Quantity": 20}, {"ProductID": "P006", "Quantity": 10}],
         "Reason": "Thiết bị điện tử phục vụ bảo trì", "WarehouseID": "W002"})
     print(f"  + PR/PO/GRN: {po1} (nhận một phần), {po2} (đã nhận đủ), {po3} (đã gửi NCC)")
+
+    # Lời hứa giao hàng: đơn Pending thiếu tồn, một PO đã gửi đủ bù, hai PO bị loại (quá hạn, chưa gửi)
+    def day(offset):
+        return (date.today() + timedelta(days=offset)).isoformat()
+
+    s.call("admin", "post", "/api/products", ok=(201, 409), json={
+        "ProductID": "P007", "ProductName": "Van điều khiển khí nén", "Category": "Cơ khí",
+        "UnitPrice": 850000, "SupplierID": "S002", "Unit": "Cái"})
+    s.call("admin", "post", "/api/inventory", ok=(201, 409),
+           json={"ProductID": "P007", "WarehouseID": "W001", "QuantityAvailable": 5})
+
+    def purchase(qty, expected, ordered, send):
+        poid = s.call("admin", "post", "/api/purchase-orders", json={
+            "SupplierID": "S002", "WarehouseID": "W001", "OrderDate": day(ordered), "ExpectedDate": day(expected),
+            "Items": [{"ProductID": "P007", "Quantity": qty}]})["POID"]
+        if send:
+            s.call("admin", "patch", f"/api/purchase-orders/{poid}/status", json={"Status": "Sent"})
+        return poid
+
+    po_ok = purchase(50, 10, 0, True)
+    po_late = purchase(20, -5, -20, True)
+    po_draft = purchase(30, 7, 0, False)
+    short = s.call("admin", "post", "/api/orders", json={
+        "OrderDate": day(0), "RequestedDate": day(14), "ProductID": "P007", "Quantity": 40,
+        "CustomerID": org_code, "PaymentMethod": "Chuyển khoản"})["OrderID"]
+    promised = s.call("admin", "post", f"/api/orders/{short}/promise", json={})["PromisedDate"]
+    print(f"  + lời hứa: đơn {short} (tồn 5/40) hứa {promised} nhờ {po_ok}; {po_late} quá hạn và "
+          f"{po_draft} chưa gửi không được tính")
 
     # Kiểm kê kho miền Bắc, không lệch
     st = s.call("admin", "post", "/api/stocktake-sessions", json={"WarehouseID": "W002"})["SessionID"]

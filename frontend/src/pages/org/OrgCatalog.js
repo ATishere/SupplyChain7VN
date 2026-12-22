@@ -3,6 +3,7 @@ import { apiFetch, apiPost } from "../../api/client";
 import { useTableView } from "../../utils/tableView";
 import { fmtVnd, catVi, unitVi, CATS } from "../../utils/format";
 import { GlassCard, GlassInput, GlassSelect, Label, IdBadge, TableHeader, showToast } from "../../components/ui";
+import { todayIso } from "../../utils/promise";
 import { DataTable } from "../../components/data/DataTable";
 import { PageHeader } from "../../components/layout/PageHeader";
 
@@ -15,6 +16,7 @@ export const OrgCatalog = () => {
   const [category, setCategory] = useState("");
   const [cart, setCart] = useState({});
   const [note, setNote] = useState("");
+  const [requestedDate, setRequestedDate] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(() => {
@@ -61,10 +63,12 @@ export const OrgCatalog = () => {
       const res = await apiPost("/customer-purchase-requests", {
         Items: lines.map(l => ({ ProductID: l.ProductID, Quantity: l.Quantity })),
         Note: note || undefined,
+        RequestedDate: requestedDate || undefined,
       });
       showToast(`Đã gửi yêu cầu ${res.CPRID} · ${res.ItemCount} dòng hàng · ${fmtVnd(res.TotalEstimated)}.`);
       setCart({});
       setNote("");
+      setRequestedDate("");
     } catch (e) { showToast(e.message || "Gửi yêu cầu mua hàng thất bại.", "error"); }
     setSubmitting(false);
   };
@@ -180,6 +184,7 @@ export const OrgCatalog = () => {
           </div>
         )}
         <div style={{ display: "grid", gap: 12, marginTop: 8 }}>
+          <div><Label>NGÀY MUỐN NHẬN HÀNG (KHÔNG BẮT BUỘC)</Label><GlassInput type="date" min={todayIso()} value={requestedDate} onChange={e => setRequestedDate(e.target.value)} /></div>
           <div><Label>GHI CHÚ CHO YÊU CẦU</Label><GlassInput value={note} onChange={e => setNote(e.target.value)} placeholder="Thời hạn giao hàng, địa điểm nhận, yêu cầu chứng từ..." /></div>
           <div>
             <button type="button" className="btn-primary" onClick={submit} disabled={submitting || lines.length === 0}>

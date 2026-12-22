@@ -3,6 +3,7 @@ import { apiFetch, apiPatch } from "../../api/client";
 import { useTableView } from "../../utils/tableView";
 import { fmtVnd, fmtDateVi, unitVi, STATUS_VI } from "../../utils/format";
 import { GlassSelect, IdBadge, StatusBadge, Modal, TableHeader, askConfirm, showToast } from "../../components/ui";
+import { fmtDay } from "../../utils/promise";
 import { DataTable } from "../../components/data/DataTable";
 import { PageHeader } from "../../components/layout/PageHeader";
 
@@ -142,6 +143,7 @@ export const OrgRequests = ({ role }) => {
             <div><StatusBadge status={detail.Status} /></div>
             <div style={{ color: "var(--text-muted)" }}>Ngày tạo: {fmtDateVi(detail.CreatedAt)}</div>
             <div style={{ color: "var(--text-muted)" }}>Người tạo: {detail.RequestedByName || "—"}</div>
+            {detail.RequestedDate && <div style={{ color: "var(--text-muted)" }}>Muốn nhận: {fmtDay(detail.RequestedDate)}</div>}
             <div className="tabular-nums">Tổng dự kiến: <b>{fmtVnd(detail.TotalEstimated)}</b></div>
           </div>
           {detail.Note && <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 12 }}>Ghi chú: {detail.Note}</div>}

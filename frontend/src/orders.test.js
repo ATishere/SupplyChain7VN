@@ -132,10 +132,10 @@ test("trang đơn hàng của admin hiện đúng nút theo trạng thái, hủy
   render(<><ToastContainer /><Orders role="admin" /></>);
   await screen.findByRole("button", { name: /ORD-1$/ });
 
-  expect(names(rowOf("ORD-1"))).toEqual(["✓ Chấp nhận", "✗ Từ chối", "Sửa", "Xóa"]);
-  expect(names(rowOf("ORD-2"))).toEqual(["Đang xử lý", "Hoàn tất", "Hủy đơn"]);
-  expect(names(rowOf("ORD-3"))).toEqual(["Hoàn tất", "Hủy đơn"]);
-  expect(names(rowOf("ORD-4"))).toEqual([]);
+  expect(names(rowOf("ORD-1"))).toEqual(["Khả năng giao", "✓ Chấp nhận", "✗ Từ chối", "Sửa", "Xóa"]);
+  expect(names(rowOf("ORD-2"))).toEqual(["Lịch sử giao", "Đang xử lý", "Hoàn tất", "Hủy đơn"]);
+  expect(names(rowOf("ORD-3"))).toEqual(["Lịch sử giao", "Hoàn tất", "Hủy đơn"]);
+  expect(names(rowOf("ORD-4"))).toEqual(["Lịch sử giao"]);
 
   userEvent.click(within(rowOf("ORD-2")).getByRole("button", { name: "Hủy đơn" }));
   await screen.findByRole("dialog", { name: "Xác nhận" });
@@ -148,8 +148,8 @@ test("người dùng tổ chức chỉ có nút trả hàng ở đơn Completed"
   mockApi({ "GET /orders": [listed("Accepted", 2), listed("Completed", 4)] });
   render(<Orders role="org_staff" />);
   await screen.findByRole("button", { name: /ORD-4$/ });
-  expect(names(rowOf("ORD-4"))).toEqual(["Trả hàng"]);
-  expect(names(rowOf("ORD-2"))).toEqual([]);
+  expect(names(rowOf("ORD-4"))).toEqual(["Ngày giao", "Trả hàng"]);
+  expect(names(rowOf("ORD-2"))).toEqual(["Ngày giao"]);
 });
 
 const session = {

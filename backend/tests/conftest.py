@@ -56,7 +56,7 @@ class FakeConn:
     def cursor(self, dictionary=False, **kw):
         return FakeCursor(self.db, dictionary)
 
-    def start_transaction(self):
+    def start_transaction(self, **kw):
         self.db.events.append("start")
 
     def commit(self):

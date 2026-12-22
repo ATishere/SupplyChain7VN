@@ -15,6 +15,7 @@ import bcrypt
 import mysql.connector
 from mysql.connector import IntegrityError, errorcode
 from db import get_connection
+import supply
 from core_utils import (
     to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
     validate_new_password, parse_int, MAX_PASSWORD_BYTES,
@@ -179,8 +180,10 @@ def handle_mysql_error(e):
     # 1264 vượt miền số, 1265/1366 sai kiểu, 1292 sai ngày, 1406 quá dài, 1690 tràn số, 3819/4025 CHECK
     if errno in (1264, 1265, 1292, 1366, 1406, 1690, 3819, 4025):
         return jsonify({'error': 'Dữ liệu không hợp lệ (quá dài, quá lớn hoặc sai định dạng)', 'code': 400}), 400
-    if errno == errorcode.ER_NO_SUCH_TABLE:
-        return jsonify({'error': 'CSDL thiếu bảng. Nạp db_v2/schema_v2.sql rồi chạy python db_v2/migrate.py',
+    if errno in (errorcode.ER_LOCK_DEADLOCK, errorcode.ER_LOCK_WAIT_TIMEOUT):
+        return jsonify({'error': 'Có thao tác khác đang chạy trên cùng dữ liệu, vui lòng thử lại', 'code': 409}), 409
+    if errno in (errorcode.ER_NO_SUCH_TABLE, errorcode.ER_BAD_FIELD_ERROR):
+        return jsonify({'error': 'CSDL thiếu bảng hoặc cột. Nạp db_v2/schema_v2.sql rồi chạy python db_v2/migrate.py',
                         'code': 503}), 503
     # Never leak table names, query fragments or column names to client
     return jsonify({'error': 'Database operation failed', 'code': 500}), 500
@@ -494,6 +497,16 @@ def json_safe(value):
     return value
 
 
+def optional_date(value, field_name, not_before=None):
+    """Ngày không bắt buộc: None/'' => None. `not_before` là chuỗi YYYY-MM-DD."""
+    if value in (None, ''):
+        return None
+    text = parse_iso_date(value, field_name)
+    if not_before and text < not_before:
+        raise ValueError(f'{field_name} không được trước {not_before}')
+    return text
+
+
 def parse_iso_date(value, field_name='ngày'):
     text = str(value or '').strip()
     try:
@@ -614,8 +627,10 @@ def stock_change(cursor, product_id, warehouse_id, delta, movement_type, ref_typ
         )
         balance_id, before, reserved = cursor.lastrowid, 0, 0
     after = before + delta
-    if after < 0 or after < reserved:
+    if after < 0:
         raise ValueError('Tồn kho không đủ')
+    if after < reserved:
+        raise ValueError(f'Tồn kho không đủ: đang giữ {reserved} cho đơn đã duyệt, không thể giảm xuống {after}')
     cursor.execute("UPDATE stock_balance SET on_hand=%s WHERE id=%s", (after, balance_id))
     cursor.execute("""
         INSERT INTO stock_movement (movement_type, warehouse_id, product_id, quantity_delta, quantity_after,
@@ -650,8 +665,8 @@ PRODUCT_ALLOWED_UPDATE   = {'ProductName', 'Category', 'UnitPrice', 'SupplierID'
 WAREHOUSE_ALLOWED_UPDATE = {'WarehouseName', 'Location', 'Capacity', 'ProvinceCode', 'WarehouseID'}
 INVENTORY_ALLOWED_UPDATE = {'QuantityAvailable', 'ProductID', 'WarehouseID', 'InventoryID'}
 CUSTOMER_ALLOWED_UPDATE  = {'CustomerName', 'ContactNumber', 'Address', 'TaxCode', 'CustomerType', 'CustomerID'}
-ORDER_ALLOWED_UPDATE     = {'OrderDate', 'Bill', 'CustomerID', 'ProductID', 'Quantity', 'InvoiceNumber', 'VatRate', 'VatAmount', 'PaymentMethod', 'OrderID'}
-ORDER_ALLOWED_CREATE     = {'OrderID', 'OrderDate', 'Bill', 'CustomerID', 'ProductID', 'Quantity', 'InvoiceNumber', 'VatRate', 'VatAmount', 'PaymentMethod', 'Status'}
+ORDER_ALLOWED_UPDATE     = {'RequestedDate', 'OrderDate', 'Bill', 'CustomerID', 'ProductID', 'Quantity', 'InvoiceNumber', 'VatRate', 'VatAmount', 'PaymentMethod', 'OrderID'}
+ORDER_ALLOWED_CREATE     = {'RequestedDate', 'OrderID', 'OrderDate', 'Bill', 'CustomerID', 'ProductID', 'Quantity', 'InvoiceNumber', 'VatRate', 'VatAmount', 'PaymentMethod', 'Status'}
 RETURN_ALLOWED_CREATE    = {'OriginalOrderID', 'Quantity', 'Reason'}
 ADJUST_REASONS           = {'Kiểm kê', 'Hàng hỏng', 'Nhập thêm', 'Xuất kho'}
 
@@ -1490,6 +1505,7 @@ CPR_SELECT = """
            r.requested_by_user_id AS RequestedByUserID,
            COALESCE(ru.full_name, ru.username) AS RequestedByName,
            r.status AS Status, r.note AS Note, r.reject_reason AS RejectReason,
+           r.requested_date AS RequestedDate,
            (SELECT COALESCE(SUM(i.est_line_amount), 0) FROM customer_purchase_request_item i
              WHERE i.cpr_id=r.id) AS TotalEstimated,
            au.username AS ApprovedByName, r.approved_at AS ApprovedAt, r.converted_at AS ConvertedAt,
@@ -1550,10 +1566,14 @@ def add_customer_purchase_request():
         return jsonify({'error': 'Forbidden: Quyền tạo yêu cầu mua thuộc tài khoản tổ chức/khách hàng', 'code': 403}), 403
 
     d = request.get_json(silent=True) or {}
-    clean, err_msg = extract_whitelisted_fields(d, {'Note', 'Items', 'ProductID', 'Quantity'})
+    clean, err_msg = extract_whitelisted_fields(d, {'Note', 'Items', 'ProductID', 'Quantity', 'RequestedDate'})
     if err_msg:
         return jsonify({'error': err_msg, 'code': 400}), 400
     note = str(clean.get('Note') or '').strip()[:500] or None
+    try:
+        requested_date = optional_date(clean.get('RequestedDate'), 'RequestedDate', date.today().isoformat())
+    except ValueError as e:
+        return jsonify({'error': str(e), 'code': 400}), 400
 
     raw_items = clean.get('Items')
     if raw_items is None:
@@ -1624,9 +1644,9 @@ def add_customer_purchase_request():
         requested_by_user_id = user_id_by_username(cursor, claims.get('sub'))
         cursor.execute("""
             INSERT INTO customer_purchase_request
-                (code, customer_id, requested_by_user_id, status, note)
-            VALUES (%s, %s, %s, %s, %s)
-        """, (cpr_code, customer_pk, requested_by_user_id, initial_status, note))
+                (code, customer_id, requested_by_user_id, status, note, requested_date)
+            VALUES (%s, %s, %s, %s, %s, %s)
+        """, (cpr_code, customer_pk, requested_by_user_id, initial_status, note, requested_date))
         cpr_pk = cursor.lastrowid
         for line_no, (product_pk, quantity, unit_price) in enumerate(prepared, start=1):
             cursor.execute("""
@@ -1814,7 +1834,8 @@ def convert_customer_purchase_request(cprid):
         conn.start_transaction()
         cursor = conn.cursor(dictionary=True)
         cursor.execute("""
-            SELECT id, status AS Status, customer_id FROM customer_purchase_request WHERE code=%s FOR UPDATE
+            SELECT id, status AS Status, customer_id, requested_date FROM customer_purchase_request
+            WHERE code=%s FOR UPDATE
         """, (cprid,))
         cpr = cursor.fetchone()
         if not cpr:
@@ -1849,9 +1870,9 @@ def convert_customer_purchase_request(cprid):
         order_code = next_code(cursor, 'SO', 'ORD')
         cursor.execute("""
             INSERT INTO sales_order (code, customer_id, source_cpr_id, order_date, status,
-                                     payment_method_code, created_by_user_id)
-            VALUES (%s, %s, %s, CURDATE(), 'Pending', 'BANK_TRANSFER', %s)
-        """, (order_code, cpr['customer_id'], cpr['id'], created_by))
+                                     payment_method_code, created_by_user_id, requested_date)
+            VALUES (%s, %s, %s, CURDATE(), 'Pending', 'BANK_TRANSFER', %s, %s)
+        """, (order_code, cpr['customer_id'], cpr['id'], created_by, cpr.get('requested_date')))
         order_pk = cursor.lastrowid
         for item in items:
             cursor.execute("""
@@ -1914,9 +1935,8 @@ def get_or_create_lookup(cursor, table, column, value, extra_cols=None):
 SUPPLIER_SELECT = """
     SELECT s.code AS SupplierID, s.name AS SupplierName, s.phone AS ContactNumber,
            s.address AS Location, s.tax_code AS TaxCode, s.email AS Email, s.rating AS Rating,
-           COALESCE(v.on_time_rate, 100.00) AS OnTimeRate
+           s.id AS SupplierPK
     FROM supplier s
-    LEFT JOIN v_supplier_performance v ON v.supplier_id = s.id
     WHERE s.deleted_at IS NULL
 """
 
@@ -1930,6 +1950,9 @@ def get_suppliers():
     cursor = conn.cursor(dictionary=True)
     cursor.execute(SUPPLIER_SELECT + " ORDER BY s.code")
     data = cursor.fetchall()
+    rates = supply.supplier_on_time(cursor, date.today())
+    for row in data:      # K28: chưa có PO đến hạn => None (không suy ra 100%)
+        row['OnTimeRate'], row['OnTimeSample'] = rates.get(row.pop('SupplierPK', None), (None, 0))
     cursor.close(); conn.close()
     return jsonify(json_safe(data))
 
@@ -2336,6 +2359,7 @@ def delete_warehouse(wid):
 
 INVENTORY_SELECT = """
     SELECT CAST(b.id AS CHAR) AS InventoryID, b.on_hand AS QuantityAvailable, b.reserved AS QuantityReserved,
+           b.on_hand - b.reserved AS AvailableToSell,
            p.sku AS ProductID, w.code AS WarehouseID
     FROM stock_balance b
     JOIN product p ON p.id = b.product_id
@@ -2361,6 +2385,14 @@ MOVEMENT_COLS = f"""
     m.reference_type AS ReferenceType, {MOVEMENT_REF_CODE} AS ReferenceID, m.note AS Note,
     mu.username AS PerformedBy, m.created_at AS CreatedAt
 """
+
+
+def lock_balance_product(cursor, balance_id):
+    """Khóa sản phẩm của một dòng số dư TRƯỚC khi khóa chính dòng đó (cùng thứ tự với các luồng khác)."""
+    cursor.execute("SELECT product_id FROM stock_balance WHERE id=%s", (balance_id,))
+    row = cursor.fetchone()
+    if row and 'product_id' in row:
+        supply.lock_products(cursor, [row['product_id']])
 
 
 @app.route('/api/inventory', methods=['GET'])
@@ -2394,6 +2426,7 @@ def add_inventory():
     if qty < 0:
         return jsonify({'error': 'Số lượng tồn kho không được âm (>= 0)', 'code': 400}), 400
     conn = get_connection()
+    conn.start_transaction(isolation_level=supply.ISOLATION)
     cursor = conn.cursor(dictionary=True)
     try:
         product_pk = id_of(cursor, 'product', d['ProductID'])
@@ -2407,8 +2440,10 @@ def add_inventory():
             conn.rollback()
             return jsonify({'error': 'Sản phẩm đã có bản ghi tồn trong kho này', 'code': 409}), 409
         if qty > 0:
+            supply.lock_products(cursor, [product_pk])
             result = stock_change(cursor, product_pk, warehouse_pk, qty, 'OpeningBalance',
                                   note='Tồn đầu kỳ', user_id=user_id_by_username(cursor, current_identity()))
+            supply.recompute(cursor, [product_pk], 'Nhập tồn đầu kỳ', user_id_by_username(cursor, current_identity()))
             inventory_id = result['BalanceID']
         else:
             cursor.execute("INSERT INTO stock_balance (warehouse_id, product_id, on_hand) VALUES (%s, %s, 0)",
@@ -2445,8 +2480,10 @@ def update_inventory(iid):
     if qty < 0:
         return jsonify({'error': 'Số lượng tồn kho không được âm (>= 0)', 'code': 400}), 400
     conn = get_connection()
+    conn.start_transaction(isolation_level=supply.ISOLATION)
     cursor = conn.cursor(dictionary=True)
     try:
+        lock_balance_product(cursor, iid)
         cursor.execute("""
             SELECT b.id, b.on_hand, b.product_id, b.warehouse_id, p.sku, w.code AS wcode
             FROM stock_balance b JOIN product p ON p.id=b.product_id JOIN warehouse w ON w.id=b.warehouse_id
@@ -2463,6 +2500,8 @@ def update_inventory(iid):
         if delta:
             stock_change(cursor, row['product_id'], row['warehouse_id'], delta, 'ManualAdjustment',
                          note='Sửa tồn kho thủ công', user_id=user_id_by_username(cursor, current_identity()))
+            supply.recompute(cursor, [row['product_id']], 'Điều chỉnh tồn kho',
+                             user_id_by_username(cursor, current_identity()))
         audit(cursor, 'INVENTORY_UPDATED', entity_type='inventory', entity_id=str(iid)[:40])
         conn.commit()
     except ValueError as e:
@@ -2528,8 +2567,9 @@ def adjust_inventory():
     cursor = None
     try:
         conn = get_connection()
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
+        lock_balance_product(cursor, inventory_id)
         cursor.execute(
             "SELECT id, on_hand, product_id, warehouse_id FROM stock_balance WHERE id=%s FOR UPDATE",
             (inventory_id,),
@@ -2545,6 +2585,8 @@ def adjust_inventory():
                                   'ManualAdjustment', note=reason,
                                   user_id=user_id_by_username(cursor, current_identity()))
             movement_id = result['MovementID']
+            supply.recompute(cursor, [row['product_id']], f'Điều chỉnh tồn kho: {reason}',
+                             user_id_by_username(cursor, current_identity()))
         audit(cursor, 'INVENTORY_ADJUSTED', entity_type='inventory', entity_id=str(inventory_id),
               detail=f'{old_quantity}->{new_quantity} Reason={reason}')
         conn.commit()
@@ -2754,7 +2796,7 @@ ORDER_SELECT = """
            (SELECT p.sku FROM sales_order_item i JOIN product p ON p.id = i.product_id
              WHERE i.order_id = o.id ORDER BY i.line_no LIMIT 1) AS ProductID,
            (SELECT COALESCE(SUM(i.quantity), 0) FROM sales_order_item i WHERE i.order_id = o.id) AS Quantity,
-           o.status AS Status, inv.invoice_no AS InvoiceNumber,
+           o.status AS Status, inv.invoice_no AS InvoiceNumber, o.requested_date AS RequestedDate,
            (SELECT i.vat_rate FROM sales_order_item i WHERE i.order_id = o.id ORDER BY i.line_no LIMIT 1) AS VatRate,
            t.vat_total AS VatAmount, pm.name AS PaymentMethod,
            IF(cu.customer_type = 'Business', cu.code, NULL) AS OrganizationID,
@@ -2819,7 +2861,7 @@ def get_order(oid):
         if not order:
             return jsonify({'error': 'Không tìm thấy đơn hàng', 'code': 404}), 404
         cursor.execute("""
-            SELECT i.line_no AS LineNo, p.sku AS ProductID, p.name AS ProductName, u.code AS Unit,
+            SELECT i.id AS LineID, i.line_no AS LineNo, p.sku AS ProductID, p.name AS ProductName, u.code AS Unit,
                    i.quantity AS Quantity, i.unit_price AS UnitPrice, i.vat_rate AS VatRate,
                    i.line_net AS LineAmount, i.vat_amount AS VatAmount,
                    (SELECT COALESCE(SUM(ri.quantity), 0)
@@ -2837,6 +2879,17 @@ def get_order(oid):
         for item in items:
             item['ReturnedQuantity'] = int(item['ReturnedQuantity'])  # SUM trả Decimal
         order['Items'] = items
+        if role == 'admin':
+            cursor.execute("""
+                SELECT i.line_no AS LineNo, w.code AS WarehouseID, r.quantity AS Quantity, r.status AS Status,
+                       r.created_at AS CreatedAt, r.closed_at AS ClosedAt
+                FROM stock_reservation r
+                JOIN sales_order_item i ON i.id = r.order_item_id
+                JOIN sales_order o ON o.id = i.order_id
+                JOIN warehouse w ON w.id = r.warehouse_id
+                WHERE o.code=%s ORDER BY i.line_no, r.id
+            """, (oid,))
+            order['Reservations'] = cursor.fetchall()
         return jsonify(json_safe(order))
     finally:
         cursor.close()
@@ -2895,6 +2948,7 @@ def add_order():
     try:
         payment_code = payment_code_from_name(clean.get('PaymentMethod'))
         order_date = parse_iso_date(clean.get('OrderDate'), 'OrderDate')
+        requested_date = optional_date(clean.get('RequestedDate'), 'RequestedDate', order_date)
     except (ApiError, ValueError) as e:
         return jsonify({'error': getattr(e, 'message', str(e)), 'code': 400}), 400
 
@@ -2931,9 +2985,10 @@ def add_order():
 
         created_by = user_id_by_username(cursor, claims.get('sub'))
         cursor.execute("""
-            INSERT INTO sales_order (code, customer_id, order_date, status, payment_method_code, created_by_user_id)
-            VALUES (%s, %s, %s, 'Pending', %s, %s)
-        """, (order_code, customer_pk, order_date, payment_code, created_by))
+            INSERT INTO sales_order (code, customer_id, order_date, status, payment_method_code, created_by_user_id,
+                                     requested_date)
+            VALUES (%s, %s, %s, 'Pending', %s, %s, %s)
+        """, (order_code, customer_pk, order_date, payment_code, created_by, requested_date))
         order_pk = cursor.lastrowid
         cursor.execute("""
             INSERT INTO sales_order_item (order_id, line_no, product_id, quantity, unit_price, vat_rate)
@@ -3010,12 +3065,14 @@ def update_order(oid):
         order_date = parse_iso_date(clean.get('OrderDate'), 'OrderDate')
         vat_override = parse_vat_rate(clean.get('VatRate')) if clean.get('VatRate') not in (None, '') else None
         bill_override = to_money(clean['Bill'], 'Bill') if clean.get('Bill') is not None else None
+        requested_date = optional_date(clean.get('RequestedDate'), 'RequestedDate', order_date)
     except (ApiError, ValueError) as ve:
         return jsonify({'error': getattr(ve, 'message', str(ve)), 'code': 400}), 400
     if bill_override is not None and bill_override < 0:
         return jsonify({'error': 'Bill không được âm', 'code': 400}), 400
 
     conn = get_connection()
+    conn.start_transaction(isolation_level=supply.ISOLATION)
     cursor = conn.cursor(dictionary=True)
     try:
         cursor.execute("SELECT id, status FROM sales_order WHERE code=%s FOR UPDATE", (oid,))
@@ -3056,11 +3113,22 @@ def update_order(oid):
         cursor.execute("""
             UPDATE sales_order SET order_date=%s, customer_id=%s, payment_method_code=%s WHERE id=%s
         """, (order_date, customer_pk, payment_code, existing['id']))
-        cursor.execute("DELETE FROM sales_order_item WHERE order_id=%s", (existing['id'],))
-        cursor.execute("""
-            INSERT INTO sales_order_item (order_id, line_no, product_id, quantity, unit_price, vat_rate)
-            VALUES (%s, 1, %s, %s, %s, %s)
-        """, (existing['id'], prod['id'], qty, unit_price, vat_rate))
+        if 'RequestedDate' in clean:          # không gửi => giữ nguyên
+            cursor.execute("UPDATE sales_order SET requested_date=%s WHERE id=%s", (requested_date, existing['id']))
+        lines = supply.order_lines(cursor, existing['id'])
+        product_ids = [l['product_id'] for l in lines] + [prod['id']]
+        supply.lock_products(cursor, product_ids)
+        if lines:      # giữ nguyên id dòng: lời hứa và PR thiếu hụt trỏ vào dòng này
+            cursor.execute("""
+                UPDATE sales_order_item SET product_id=%s, quantity=%s, unit_price=%s, vat_rate=%s WHERE id=%s
+            """, (prod['id'], qty, unit_price, vat_rate, lines[0]['id']))
+        else:
+            cursor.execute("""
+                INSERT INTO sales_order_item (order_id, line_no, product_id, quantity, unit_price, vat_rate)
+                VALUES (%s, 1, %s, %s, %s, %s)
+            """, (existing['id'], prod['id'], qty, unit_price, vat_rate))
+        supply.recompute(cursor, product_ids, f'Đơn {oid} được sửa',
+                         user_id_by_username(cursor, current_identity()))
         audit(cursor, 'ORDER_UPDATED', entity_type='order', entity_id=oid,
               from_status=current_status, to_status='Pending',
               detail=f'Customer={clean["CustomerID"]} Product={clean["ProductID"]} Qty={qty} Price={unit_price}')
@@ -3081,6 +3149,7 @@ def delete_order(oid):
     err = admin_required()
     if err: return err
     conn = get_connection()
+    conn.start_transaction(isolation_level=supply.ISOLATION)
     cursor = conn.cursor(dictionary=True)
     try:
         cursor.execute("SELECT id, status, source_cpr_id FROM sales_order WHERE code=%s FOR UPDATE", (oid,))
@@ -3091,7 +3160,10 @@ def delete_order(oid):
         if row['status'] != 'Pending':
             conn.rollback()
             return jsonify({'error': 'Chỉ có thể xóa đơn hàng đang chờ duyệt (Pending)', 'code': 409}), 409
+        product_ids = [l['product_id'] for l in supply.order_lines(cursor, row['id'])]
+        supply.lock_products(cursor, product_ids)
         cursor.execute("DELETE FROM sales_order WHERE id=%s", (row['id'],))   # dòng đơn xóa theo (CASCADE)
+        supply.recompute(cursor, product_ids, f'Đơn {oid} bị xóa', user_id_by_username(cursor, current_identity()))
         audit(cursor, 'ORDER_DELETED', entity_type='order', entity_id=str(oid)[:40])
         reopen_source_cpr(cursor, row.get('source_cpr_id'))
         conn.commit()
@@ -3103,55 +3175,14 @@ def delete_order(oid):
     return jsonify({'message': 'Order deleted'})
 
 
-def issue_stock_for_order(cursor, order_pk, order_code, user_id):
-    """Duyệt đơn: trừ kho theo từng dòng đơn (tách nhiều kho nếu cần), lập phiếu xuất cho MỖI kho
-    và hóa đơn (tổng tiền chốt tại thời điểm này). Khóa dòng số dư để chống bán vượt tồn."""
-    cursor.execute("""
-        SELECT i.id, i.product_id, i.quantity, p.sku
-        FROM sales_order_item i JOIN product p ON p.id = i.product_id
-        WHERE i.order_id=%s ORDER BY i.line_no
-    """, (order_pk,))
-    items = cursor.fetchall()
-    if not items:
+def accept_order(cursor, order_pk, order_code, lines, user_id):
+    """Duyệt đơn (D1): GIỮ hàng theo kho (chưa trừ tồn), lập hóa đơn chốt giá, ghi lời hứa giao từ tồn."""
+    if not lines:
         raise ApiError('Đơn hàng không có dòng hàng', 409)
-
-    per_warehouse = {}                      # warehouse_id -> [(order_item_id, product_id, qty)]
-    for item in items:
-        cursor.execute("""
-            SELECT warehouse_id, on_hand - reserved AS avail FROM stock_balance
-            WHERE product_id=%s AND on_hand - reserved > 0
-            ORDER BY on_hand - reserved DESC, warehouse_id FOR UPDATE
-        """, (item['product_id'],))
-        rows = cursor.fetchall()
-        need = int(item['quantity'])
-        total = sum(int(r['avail']) for r in rows)
-        if total < need:
-            raise ApiError(f'Sản phẩm {item["sku"]} không đủ tồn kho (Còn {total}, yêu cầu {need})', 409)
-        for r in rows:
-            take = min(int(r['avail']), need)
-            if take > 0:
-                per_warehouse.setdefault(r['warehouse_id'], []).append((item['id'], item['product_id'], take))
-                need -= take
-            if need == 0:
-                break
-
-    shipments = []
-    for warehouse_id, lines in per_warehouse.items():
-        ship_code = next_code(cursor, 'SHP', 'SHP')
-        cursor.execute("""
-            INSERT INTO sales_shipment (code, order_id, warehouse_id, shipped_by_user_id)
-            VALUES (%s, %s, %s, %s)
-        """, (ship_code, order_pk, warehouse_id, user_id))
-        ship_pk = cursor.lastrowid
-        for order_item_id, product_id, take in lines:
-            cursor.execute("""
-                INSERT INTO sales_shipment_item (shipment_id, order_id, order_item_id, quantity)
-                VALUES (%s, %s, %s, %s)
-            """, (ship_pk, order_pk, order_item_id, take))
-            stock_change(cursor, product_id, warehouse_id, -take, 'SalesIssue', 'SalesShipment',
-                         ship_pk, f'Xuất kho cho đơn {order_code}', user_id)
-        shipments.append(ship_code)
-
+    try:
+        supply.reserve_lines(cursor, lines, user_id)
+    except supply.Shortage as e:
+        raise ApiError(str(e), 409)
     cursor.execute("""
         SELECT subtotal, vat_total, grand_total FROM v_sales_order_total WHERE order_id=%s
     """, (order_pk,))
@@ -3161,7 +3192,41 @@ def issue_stock_for_order(cursor, order_pk, order_code, user_id):
         INSERT INTO sales_invoice (invoice_no, order_id, issue_date, subtotal, vat_total, grand_total)
         VALUES (%s, %s, CURDATE(), %s, %s, %s)
     """, (invoice_no, order_pk, totals['subtotal'], totals['vat_total'], totals['grand_total']))
-    return shipments, invoice_no
+    cursor.execute("""
+        SELECT r.order_item_id, w.code AS warehouse, r.quantity FROM stock_reservation r
+        JOIN warehouse w ON w.id = r.warehouse_id
+        JOIN sales_order_item i ON i.id = r.order_item_id
+        WHERE i.order_id=%s AND r.status='Active' ORDER BY r.id
+    """, (order_pk,))
+    held = cursor.fetchall()
+    for line in lines:
+        stock = [{'warehouse': h['warehouse'], 'quantity': int(h['quantity'])}
+                 for h in held if h['order_item_id'] == line['id']]
+        supply.add_revision(cursor, supply.latest_promise(cursor, line['id']), line['id'], line['product_id'],
+                            line['quantity'], {'date': date.today(), 'from_stock': int(line['quantity']),
+                                               'from_po': 0, 'stock': stock, 'po': []},
+                            'Đơn đã duyệt và giữ hàng', user_id)
+
+
+def ship_reserved_order(cursor, order_pk, order_code, user_id):
+    """Hoàn tất đơn: tiêu thụ phần đã giữ, lập phiếu xuất cho MỖI kho và ghi sổ xuất."""
+    per_warehouse = {}
+    for r in supply.close_reservations(cursor, order_pk, 'Consumed'):
+        per_warehouse.setdefault(r['warehouse_id'], []).append(r)
+    for warehouse_id, rows in per_warehouse.items():
+        ship_code = next_code(cursor, 'SHP', 'SHP')
+        cursor.execute("""
+            INSERT INTO sales_shipment (code, order_id, warehouse_id, shipped_by_user_id)
+            VALUES (%s, %s, %s, %s)
+        """, (ship_code, order_pk, warehouse_id, user_id))
+        ship_pk = cursor.lastrowid
+        for r in rows:
+            cursor.execute("""
+                INSERT INTO sales_shipment_item (shipment_id, order_id, order_item_id, quantity)
+                VALUES (%s, %s, %s, %s)
+            """, (ship_pk, order_pk, r['order_item_id'], r['quantity']))
+            stock_change(cursor, r['product_id'], warehouse_id, -int(r['quantity']), 'SalesIssue', 'SalesShipment',
+                         ship_pk, f'Xuất kho cho đơn {order_code}', user_id)
 
 
 def reverse_issue_for_order(cursor, order_pk, order_code, user_id):
@@ -3209,7 +3274,7 @@ def update_order_status(oid):
     cursor = None
     try:
         # TOCTOU & Race Condition Prevention: Start explicit transaction
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
 
         # Row-level locking on the target order
@@ -3258,7 +3323,10 @@ def update_order_status(oid):
             }), 403
 
         user_id = user_id_by_username(cursor, current_identity())
-        # Hủy đơn đã trừ kho: hoàn đúng số lượng đã xuất, về đúng kho đã xuất (theo sổ kho).
+        lines = supply.order_lines(cursor, order['id'])
+        product_ids = [l['product_id'] for l in lines]
+        supply.lock_products(cursor, product_ids)
+        # Hủy đơn đã duyệt: nhả phần đang giữ; đơn cũ (đã trừ kho lúc duyệt) thì hoàn đúng kho theo sổ kho.
         if new_status == 'Cancelled' and order['Status'] in ('Accepted', 'Processing'):
             cursor.execute("""
                 SELECT 1 FROM sales_return WHERE order_id=%s AND status IN ('Pending','Approved','Received') LIMIT 1
@@ -3269,9 +3337,14 @@ def update_order_status(oid):
                     'error': 'Đơn đã có yêu cầu trả hàng đang xử lý/đã nhận; không thể hủy đơn. Hãy xử lý trả hàng trước.',
                     'code': 409,
                 }), 409
-            reverse_issue_for_order(cursor, order['id'], oid, user_id)
+            if supply.has_reservations(cursor, order['id']):
+                supply.close_reservations(cursor, order['id'], 'Released')
+                cursor.execute("UPDATE sales_invoice SET status='Cancelled' WHERE order_id=%s AND status='Issued'",
+                               (order['id'],))
+            else:
+                reverse_issue_for_order(cursor, order['id'], oid, user_id)
 
-        # Chuyển sang Accepted: trừ kho với Row-Level Locking, lập phiếu xuất + hóa đơn
+        # Chuyển sang Accepted: giữ hàng (Row-Level Locking), lập hóa đơn
         if new_status == 'Accepted':
             blocked = self_approval_response(order.get('CreatedByUserID'), user_id)
             if blocked:
@@ -3280,15 +3353,24 @@ def update_order_status(oid):
             if (order.get('CustomerStatus') or 'Active') != 'Active':
                 conn.rollback()
                 return jsonify({'error': 'Khách hàng đã ngừng hoạt động', 'code': 409}), 409
-            issue_stock_for_order(cursor, order['id'], oid, user_id)
+            accept_order(cursor, order['id'], oid, lines, user_id)
+        if new_status == 'Completed' and supply.has_reservations(cursor, order['id']):
+            ship_reserved_order(cursor, order['id'], oid, user_id)
 
         cursor.execute("UPDATE sales_order SET status=%s WHERE id=%s", (new_status, order['id']))
+        affected = []
+        if new_status in ('Accepted', 'Cancelled', 'Rejected'):
+            verb = {'Accepted': 'được duyệt và giữ hàng', 'Cancelled': 'bị hủy', 'Rejected': 'bị từ chối'}[new_status]
+            affected = supply.recompute(cursor, product_ids, f'Đơn {oid} {verb}', user_id)
         if new_status in ('Cancelled', 'Rejected'):
             reopen_source_cpr(cursor, order.get('SourceCPRID'))
         audit(cursor, 'ORDER_STATUS_CHANGED', entity_type='order', entity_id=oid,
               from_status=order['Status'], to_status=new_status)
         conn.commit()
-        return jsonify({'message': 'Order status updated', 'OrderID': oid, 'Status': new_status})
+        body = {'message': 'Order status updated', 'OrderID': oid, 'Status': new_status}
+        if role == 'admin':       # mã đơn của khách khác chỉ admin được thấy
+            body['AffectedPromises'] = affected
+        return jsonify(body)
     except ApiError as e:
         conn.rollback()
         return api_error_response(e)
@@ -3363,6 +3445,9 @@ def get_purchase_requisitions():
     for row in data:
         cursor.execute("""
             SELECT i.line_no AS LineNo, p.sku AS ProductID, i.quantity AS Quantity, p.name AS ProductName,
+                   (SELECT o.code FROM purchase_requisition_source x
+                      JOIN sales_order_item oi ON oi.id = x.order_item_id
+                      JOIN sales_order o ON o.id = oi.order_id WHERE x.pr_item_id = i.id) AS SourceOrderID,
                    u.code AS Unit, COALESCE((SELECT sp.unit_cost FROM supplier_product sp
                        WHERE sp.product_id = p.id AND sp.is_preferred = 1 LIMIT 1), p.list_price) AS UnitPrice
             FROM purchase_requisition_item i
@@ -3553,6 +3638,14 @@ def get_purchase_orders():
     cursor = conn.cursor(dictionary=True)
     cursor.execute(PO_SELECT + " ORDER BY po.order_date DESC, po.id DESC")
     data = cursor.fetchall()
+    today = date.today()
+    cursor.execute("SELECT po.code AS POID, c.reason, c.closed_at FROM purchase_order_closure c "
+                   "JOIN purchase_order po ON po.id = c.po_id")
+    closures = {r['POID']: r for r in cursor.fetchall()}
+    cursor.execute(supply.PO_LINE_SQL)
+    states = {}
+    for r in cursor.fetchall():
+        states[(r['po_code'], r['line_no'])] = supply.po_line_state(r, today)
     for row in data:
         cursor.execute("""
             SELECT i.line_no AS LineNo, p.sku AS ProductID, i.quantity AS Quantity, i.unit_price AS UnitPrice,
@@ -3566,6 +3659,20 @@ def get_purchase_orders():
             WHERE po.code=%s ORDER BY i.line_no
         """, (row['POID'],))
         row['Items'] = cursor.fetchall()
+        open_dates, all_dates = [], []
+        for item in row['Items']:
+            outstanding, due, reason = states[(row['POID'], item['LineNo'])]
+            item['ExpectedDate'] = due
+            item['ExcludedFromATP'] = reason if outstanding > 0 else None
+            all_dates.append(due)
+            if outstanding > 0:
+                open_dates.append(due)
+        dates = open_dates or all_dates
+        if dates:           # ngày chung = dòng về muộn nhất; còn dòng chưa có ngày thì chưa biết
+            row['ExpectedDate'] = None if None in dates else max(dates)
+        closure = closures.get(row['POID'])
+        row['ClosedShort'] = bool(closure)
+        row['CloseReason'] = closure['reason'] if closure else None
     cursor.close(); conn.close()
     return jsonify(json_safe(data))
 
@@ -3612,6 +3719,11 @@ def add_purchase_order():
     try:
         order_date = parse_iso_date(clean.get('OrderDate') or date.today().isoformat(), 'OrderDate')
         expected_date = parse_iso_date(clean.get('ExpectedDate'), 'ExpectedDate') if clean.get('ExpectedDate') else None
+        line_dates = {}
+        for entry in clean.get('Items') or []:
+            if isinstance(entry, dict) and entry.get('ExpectedDate'):
+                line_dates[str(entry.get('ProductID') or '').strip()] = optional_date(
+                    entry['ExpectedDate'], 'ExpectedDate', order_date)
     except ValueError as e:
         return jsonify({'error': str(e), 'code': 400}), 400
     if expected_date and expected_date < order_date:
@@ -3715,9 +3827,11 @@ def add_purchase_order():
         po_pk = cursor.lastrowid
         for line_no, line in enumerate(lines, start=1):
             cursor.execute("""
-                INSERT INTO purchase_order_item (po_id, line_no, product_id, quantity, unit_price, vat_rate)
-                VALUES (%s, %s, %s, %s, %s, %s)
-            """, (po_pk, line_no, line['product_id'], line['Quantity'], line['UnitPrice'], line['vat']))
+                INSERT INTO purchase_order_item (po_id, line_no, product_id, quantity, unit_price, vat_rate,
+                                                 expected_date)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (po_pk, line_no, line['product_id'], line['Quantity'], line['UnitPrice'], line['vat'],
+                  line_dates.get(line['sku'])))
         if pr_pk:
             cursor.execute("UPDATE purchase_requisition SET status='Converted' WHERE id=%s", (pr_pk,))
         audit(cursor, 'PO_CREATED', entity_type='po', entity_id=str(poid)[:40])
@@ -3745,6 +3859,13 @@ def add_purchase_order():
             cursor.close()
         if conn:
             conn.close()
+
+def lock_po_products(cursor, po_pk):
+    cursor.execute("SELECT product_id FROM purchase_order_item WHERE po_id=%s", (po_pk,))
+    product_ids = [r['product_id'] for r in cursor.fetchall()]
+    supply.lock_products(cursor, product_ids)
+    return product_ids
+
 
 @app.route('/api/purchase-orders/<poid>/receipts', methods=['GET'])
 @limiter.limit("30 per minute")
@@ -3901,7 +4022,7 @@ def create_goods_receipt(poid):
     cursor = None
     try:
         conn = get_connection()
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
         cursor.execute("SELECT id, code, status, warehouse_id FROM purchase_order WHERE code=%s FOR UPDATE", (poid,))
         po = cursor.fetchone()
@@ -3909,8 +4030,11 @@ def create_goods_receipt(poid):
             conn.rollback()
             return jsonify({'error': 'Không tìm thấy đơn mua hàng', 'code': 404}), 404
         old_status = po['status']
+        product_ids = lock_po_products(cursor, po['id'])
         grn_code, new_status, warehouse_code, results = post_goods_receipt(
             cursor, po, requested_warehouse, raw_items, notes, user_id_by_username(cursor, current_identity()))
+        supply.recompute(cursor, product_ids, f'Nhận hàng {grn_code} của PO {poid}',
+                         user_id_by_username(cursor, current_identity()))
         audit(cursor, 'GRN_POSTED', entity_type='po', entity_id=poid, from_status=old_status,
               to_status=new_status,
               detail=f'GRN={grn_code} Warehouse={warehouse_code} Lines=' +
@@ -3951,7 +4075,7 @@ def receive_purchase_order(poid):
     cursor = None
     try:
         conn = get_connection()
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
         cursor.execute("SELECT id, code, status, warehouse_id FROM purchase_order WHERE code=%s FOR UPDATE", (poid,))
         po = cursor.fetchone()
@@ -3966,6 +4090,7 @@ def receive_purchase_order(poid):
             conn.rollback()
             return jsonify({'error': f'Không thể nhận đơn mua ở trạng thái {po["status"]}', 'code': 409}), 409
         old_status = po['status']
+        product_ids = lock_po_products(cursor, po['id'])
         try:
             grn_code, new_status, warehouse_code, results = post_goods_receipt(
                 cursor, po, None, None, 'Legacy receive endpoint', user_id_by_username(cursor, current_identity()))
@@ -3975,6 +4100,8 @@ def receive_purchase_order(poid):
                 conn.commit()
                 return jsonify({'message': 'Đơn mua hàng đã được nhập kho trước đó', 'POID': poid})
             raise
+        supply.recompute(cursor, product_ids, f'Nhận hàng {grn_code} của PO {poid}',
+                         user_id_by_username(cursor, current_identity()))
         audit(cursor, 'GRN_POSTED', entity_type='po', entity_id=poid, from_status=old_status,
               to_status=new_status, detail=f'GRN={grn_code} Warehouse={warehouse_code} (legacy receive)')
         conn.commit()
@@ -4022,7 +4149,7 @@ def update_purchase_order_status(poid):
     cursor = None
     try:
         conn = get_connection()
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
         cursor.execute(f"""
             SELECT po.id, po.status, po.sent_at, po.pr_id, {PO_STATUS_SQL} AS ApiStatus
@@ -4040,7 +4167,10 @@ def update_purchase_order_status(poid):
             if po['status'] != 'Ordered':
                 conn.rollback()
                 return jsonify({'error': 'Chỉ có thể gửi đơn đang ở trạng thái Ordered', 'code': 409}), 409
+            product_ids = lock_po_products(cursor, po['id'])
             cursor.execute("UPDATE purchase_order SET sent_at=NOW() WHERE id=%s", (po['id'],))
+            supply.recompute(cursor, product_ids, f'PO {poid} đã gửi nhà cung cấp',
+                             user_id_by_username(cursor, current_identity()))
         elif new_status == 'Completed':
             # v2 gộp 'Completed' vào 'Received' (đã nhận đủ là hoàn tất); chỉ kiểm điều kiện
             if po['status'] != 'Received':
@@ -4054,7 +4184,10 @@ def update_purchase_order_status(poid):
             if po['status'] not in ('Draft', 'Ordered'):
                 conn.rollback()
                 return jsonify({'error': f'Không thể hủy đơn ở trạng thái {po["ApiStatus"]}', 'code': 409}), 409
+            product_ids = lock_po_products(cursor, po['id'])
             cursor.execute("UPDATE purchase_order SET status='Cancelled' WHERE id=%s", (po['id'],))
+            supply.recompute(cursor, product_ids, f'PO {poid} bị hủy',
+                             user_id_by_username(cursor, current_identity()))
             if po.get('pr_id'):        # K18: PR mở lại để lập PO thay thế
                 cursor.execute("SELECT 1 FROM purchase_order WHERE pr_id=%s AND status<>'Cancelled' LIMIT 1",
                                (po['pr_id'],))
@@ -4074,6 +4207,428 @@ def update_purchase_order_status(poid):
             cursor.close()
         if conn:
             conn.close()
+
+# ══════════════════════════════════════════════════════
+#  GIAI ĐOẠN 2: ngày dự kiến PO, đóng thiếu, ATP, lời hứa, PR thiếu hụt
+# ══════════════════════════════════════════════════════
+
+def run_transaction(work):
+    """Chạy work(cursor) trong một giao dịch READ COMMITTED; ApiError => rollback và trả lỗi."""
+    conn = get_connection()
+    cursor = None
+    try:
+        conn.start_transaction(isolation_level=supply.ISOLATION)
+        cursor = conn.cursor(dictionary=True)
+        response = work(cursor)
+        conn.commit()
+        return response
+    except ApiError as e:
+        conn.rollback()
+        return api_error_response(e)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        if cursor:
+            cursor.close()
+        conn.close()
+
+
+def required_reason(body):
+    reason = str(body.get('Reason') or '').strip()[:255]
+    if not reason:
+        raise ApiError('Cần nhập Reason (lý do)', 400)
+    return reason
+
+
+def locked_po(cursor, poid):
+    cursor.execute("""
+        SELECT po.id, po.status, po.order_date,
+               (SELECT COUNT(*) FROM purchase_order_closure c WHERE c.po_id = po.id) AS closed
+        FROM purchase_order po WHERE po.code=%s FOR UPDATE
+    """, (poid,))
+    po = cursor.fetchone()
+    if not po:
+        raise ApiError('Không tìm thấy đơn mua hàng', 404)
+    return po
+
+
+@app.route('/api/purchase-orders/<poid>/expected-date', methods=['PATCH'])
+@limiter.limit("20 per minute")
+def update_po_expected_date(poid):
+    err = admin_required()
+    if err: return err
+    d = request.get_json(silent=True) or {}
+    clean, err_msg = extract_whitelisted_fields(d, {'ExpectedDate', 'Reason', 'LineNo'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+    if 'ExpectedDate' not in clean:
+        return jsonify({'error': 'Thiếu ExpectedDate (gửi null nếu nhà cung cấp chưa xác nhận ngày)', 'code': 400}), 400
+
+    def work(cursor):
+        reason = required_reason(clean)
+        try:
+            new_date = optional_date(clean['ExpectedDate'], 'ExpectedDate', date.today().isoformat())
+            line_no = parse_int(clean['LineNo']) if clean.get('LineNo') not in (None, '') else None
+        except ValueError as e:
+            raise ApiError(str(e), 400)
+        po = locked_po(cursor, poid)
+        if po['status'] not in ('Draft', 'Ordered', 'Partially_Received'):
+            raise ApiError(f'Không thể đổi ngày của đơn ở trạng thái {po["status"]}', 409)
+        if new_date and new_date < po['order_date'].isoformat():
+            raise ApiError('ExpectedDate không được trước OrderDate', 400)
+        product_ids = lock_po_products(cursor, po['id'])
+        cursor.execute(supply.PO_LINE_SQL + " WHERE i.po_id=%s", (po['id'],))
+        lines = [l for l in cursor.fetchall() if int(l['quantity']) > int(l['received'])
+                 and (line_no is None or l['line_no'] == line_no)]
+        if not lines:
+            raise ApiError('Không có dòng PO nào còn chờ nhận khớp yêu cầu', 409)
+        user_id = user_id_by_username(cursor, current_identity())
+        changed = []
+        for line in lines:
+            old = supply.effective_date(line)
+            if (old.isoformat() if old else None) == new_date:
+                continue
+            cursor.execute("""
+                INSERT INTO po_expected_date_history (po_item_id, old_date, new_date, reason, changed_by_user_id)
+                VALUES (%s, %s, %s, %s, %s)
+            """, (line['po_item_id'], old, new_date, reason, user_id))
+            cursor.execute("UPDATE purchase_order_item SET expected_date=%s WHERE id=%s",
+                           (new_date, line['po_item_id']))
+            changed.append(line['line_no'])
+        affected = []
+        if changed:
+            affected = supply.recompute(cursor, product_ids, f'PO {poid} đổi ngày dự kiến: {reason}', user_id)
+            audit(cursor, 'PO_DATE_CHANGED', entity_type='po', entity_id=poid,
+                  detail=f'Lines={changed} NewDate={new_date} Reason={reason}')
+        return jsonify({'message': 'Đã cập nhật ngày dự kiến' if changed else 'Ngày dự kiến không đổi',
+                        'POID': poid, 'ExpectedDate': new_date, 'ChangedLines': changed,
+                        'AffectedPromises': affected})
+
+    return run_transaction(work)
+
+
+@app.route('/api/purchase-orders/<poid>/expected-date-history', methods=['GET'])
+@limiter.limit("30 per minute")
+def get_po_expected_date_history(poid):
+    err = admin_required()
+    if err: return err
+
+    def work(cursor):
+        if not id_of(cursor, 'purchase_order', poid):
+            raise ApiError('Không tìm thấy đơn mua hàng', 404)
+        cursor.execute("""
+            SELECT i.line_no AS LineNo, p.sku AS ProductID, h.old_date AS OldDate, h.new_date AS NewDate,
+                   h.reason AS Reason, u.username AS ChangedBy, h.changed_at AS ChangedAt
+            FROM po_expected_date_history h
+            JOIN purchase_order_item i ON i.id = h.po_item_id
+            JOIN purchase_order po ON po.id = i.po_id
+            JOIN product p ON p.id = i.product_id
+            LEFT JOIN app_user u ON u.id = h.changed_by_user_id
+            WHERE po.code=%s ORDER BY h.changed_at, h.id
+        """, (poid,))
+        return jsonify(json_safe(cursor.fetchall()))
+
+    return run_transaction(work)
+
+
+@app.route('/api/purchase-orders/<poid>/close-short', methods=['POST'])
+@limiter.limit("10 per minute")
+def close_purchase_order_short(poid):
+    """K19: đóng PO đã nhận một phần; phần còn lại không còn là nguồn cung."""
+    err = admin_required()
+    if err: return err
+    d = request.get_json(silent=True) or {}
+    clean, err_msg = extract_whitelisted_fields(d, {'Reason'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+
+    def work(cursor):
+        reason = required_reason(clean)
+        po = locked_po(cursor, poid)
+        if int(po['closed']):
+            return jsonify({'message': 'Đơn mua đã được đóng thiếu trước đó', 'POID': poid})
+        if po['status'] != 'Partially_Received':
+            raise ApiError('Chỉ đóng thiếu đơn đã nhận một phần (chưa nhận gì thì hãy hủy đơn)', 409)
+        product_ids = lock_po_products(cursor, po['id'])
+        user_id = user_id_by_username(cursor, current_identity())
+        cursor.execute("INSERT INTO purchase_order_closure (po_id, reason, closed_by_user_id) VALUES (%s, %s, %s)",
+                       (po['id'], reason, user_id))
+        cursor.execute("UPDATE purchase_order SET status='Received' WHERE id=%s", (po['id'],))
+        affected = supply.recompute(cursor, product_ids, f'PO {poid} đóng thiếu: {reason}', user_id)
+        audit(cursor, 'PO_CLOSED_SHORT', entity_type='po', entity_id=poid,
+              from_status='Partially_Received', to_status='Received', detail=reason)
+        return jsonify({'message': 'Đã đóng đơn mua thiếu', 'POID': poid, 'Status': 'Received',
+                        'ClosedShort': True, 'AffectedPromises': affected})
+
+    return run_transaction(work)
+
+
+def later_of(dates):
+    """Ngày của cả đơn = dòng muộn nhất; chỉ cần một dòng chưa biết thì cả đơn chưa biết."""
+    dates = list(dates)
+    return None if not dates or None in dates else max(dates)
+
+
+@app.route('/api/atp', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_product_atp():
+    err = admin_required()
+    if err: return err
+
+    def work(cursor):
+        sku = str(request.args.get('product_id') or '').strip()
+        try:
+            quantity = parse_int(request.args.get('quantity') or 1)
+            requested = optional_date(request.args.get('requested_date'), 'requested_date')
+        except ValueError as e:
+            raise ApiError(str(e), 400)
+        if quantity < 1:
+            raise ApiError('quantity phải lớn hơn 0', 400)
+        cursor.execute("SELECT id FROM product WHERE sku=%s AND deleted_at IS NULL", (sku,))
+        product = cursor.fetchone()
+        if not product:
+            raise ApiError('Sản phẩm không tồn tại', 404)
+        result = supply.atp(cursor, product['id'], quantity, date.today())
+        result.update({'ProductID': sku, 'AsOf': date.today().isoformat(), 'RequestedDate': requested,
+                       'MeetsRequestedDate': None if not requested else
+                       bool(result['EarliestDate'] and result['EarliestDate'] <= requested)})
+        return jsonify(result)
+
+    return run_transaction(work)
+
+
+def find_order(cursor, oid, customer_code=None, lock=False):
+    sql = """SELECT o.id, o.status, o.requested_date, cu.code AS CustomerCode
+             FROM sales_order o JOIN customer cu ON cu.id = o.customer_id WHERE o.code=%s"""
+    params = [oid]
+    if customer_code is not None:
+        sql += " AND cu.code=%s"
+        params.append(customer_code)
+    cursor.execute(sql + (" FOR UPDATE" if lock else ""), tuple(params))
+    order = cursor.fetchone()
+    if not order:
+        raise ApiError('Không tìm thấy đơn hàng', 404)
+    return order
+
+
+def pending_order_lines(cursor, oid):
+    """Khóa đơn Pending rồi khóa sản phẩm của nó. Trả về (đơn, dòng)."""
+    order = find_order(cursor, oid, lock=True)
+    if order['status'] != 'Pending':
+        raise ApiError(f'Chỉ áp dụng cho đơn Pending (hiện tại: {order["status"]})', 409)
+    lines = supply.order_lines(cursor, order['id'])
+    supply.lock_products(cursor, [l['product_id'] for l in lines])
+    return order, lines
+
+
+@app.route('/api/orders/<oid>/atp', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_order_atp(oid):
+    err = admin_required()
+    if err: return err
+
+    def work(cursor):
+        order = find_order(cursor, oid)
+        if order['status'] != 'Pending':
+            raise ApiError(f'ATP chỉ tính cho đơn Pending (hiện tại: {order["status"]})', 409)
+        requested = order['requested_date'].isoformat() if order['requested_date'] else None
+        lines = []
+        for line in supply.order_lines(cursor, order['id']):
+            result = supply.atp(cursor, line['product_id'], line['quantity'], date.today(), line['id'])
+            result.update({'LineID': line['id'], 'LineNo': line['line_no'], 'ProductID': line['sku']})
+            lines.append(result)
+        earliest = later_of(l['EarliestDate'] for l in lines)
+        return jsonify({'OrderID': oid, 'AsOf': date.today().isoformat(), 'RequestedDate': requested,
+                        'EarliestDate': earliest, 'Shortage': sum(l['Shortage'] for l in lines),
+                        'MeetsRequestedDate': None if not requested else bool(earliest and earliest <= requested),
+                        'Lines': lines})
+
+    return run_transaction(work)
+
+
+def promise_view(cursor, order, oid, detailed):
+    """Trạng thái lời hứa của đơn. Khách chỉ thấy ngày của đơn mình, không thấy nguồn/lý do nội bộ."""
+    today = date.today()
+    requested = order['requested_date']
+    plans = {}
+    lines = []
+    for line in supply.order_lines(cursor, order['id']):
+        cursor.execute("""
+            SELECT p.revision, p.product_id, p.quantity, p.promised_date, p.from_stock, p.from_po, p.sources,
+                   p.reason, u.username AS created_by, p.created_at
+            FROM order_promise p LEFT JOIN app_user u ON u.id = p.created_by_user_id
+            WHERE p.order_item_id=%s ORDER BY p.revision
+        """, (line['id'],))
+        history = cursor.fetchall()
+        last = history[-1] if history else None
+        promised = last['promised_date'] if last else None
+        current = None
+        if order['status'] in ('Cancelled', 'Rejected'):
+            state = 'Void'
+        elif not last:
+            state = 'NotPromised'
+        elif order['status'] == 'Completed':
+            state = 'Fulfilled'
+        elif order['status'] in ('Accepted', 'Processing'):
+            state = 'Reserved'
+        else:
+            if line['product_id'] not in plans:
+                plans[line['product_id']] = supply.current_plan(cursor, line['product_id'], today)
+            entry = plans[line['product_id']].get(line['id'])
+            current = entry[2]['date'] if entry else None
+            changed = last['product_id'] != line['product_id'] or last['quantity'] != line['quantity']
+            if changed or (promised and (not current or current > max(promised, today))):
+                state = 'NeedsReconfirmation'
+            else:
+                state = 'Confirmed' if promised else 'NotDetermined'
+        shown = promised if state in ('Confirmed', 'Reserved', 'Fulfilled') else None
+        item = {'LineID': line['id'], 'LineNo': line['line_no'], 'ProductID': line['sku'],
+                'Quantity': line['quantity'], 'Status': state, 'PromisedDate': shown,
+                'LastPromisedDate': promised, 'PromisedAt': last['created_at'] if last else None,
+                'Late': None if not (shown and requested) else shown > requested}
+        if detailed:
+            item['CurrentEarliestDate'] = current
+            item['Revisions'] = [{
+                'Revision': h['revision'], 'Quantity': h['quantity'], 'PromisedDate': h['promised_date'],
+                'FromStock': h['from_stock'], 'FromPurchaseOrders': h['from_po'],
+                'Sources': supply.load_sources(h['sources']), 'Reason': h['reason'],
+                'CreatedBy': h['created_by'], 'CreatedAt': h['created_at']} for h in history]
+        lines.append(item)
+    return json_safe({'OrderID': oid, 'OrderStatus': order['status'], 'RequestedDate': requested,
+                      'PromisedDate': later_of(l['PromisedDate'] for l in lines), 'Lines': lines})
+
+
+@app.route('/api/orders/<oid>/promise', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_order_promise(oid):
+    claims = get_jwt()
+    role = claims.get('role')
+    if role not in ('admin',) + ORG_ALL_ROLES:
+        return jsonify({'error': 'Forbidden: Không có quyền xem đơn hàng', 'code': 403}), 403
+    code = None
+    if role != 'admin':
+        code = claims_customer_code(claims) or ''
+
+    def work(cursor):
+        order = find_order(cursor, oid, code)
+        return jsonify(promise_view(cursor, order, oid, role == 'admin'))
+
+    return run_transaction(work)
+
+
+@app.route('/api/orders/<oid>/promise', methods=['POST'])
+@limiter.limit("20 per minute")
+def create_order_promise(oid):
+    err = admin_required()
+    if err: return err
+    d = request.get_json(silent=True) or {}
+    clean, err_msg = extract_whitelisted_fields(d, {'Reason'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+    reason = str(clean.get('Reason') or '').strip()[:255] or 'Xác nhận ngày giao'
+
+    def work(cursor):
+        order, lines = pending_order_lines(cursor, oid)
+        user_id = user_id_by_username(cursor, current_identity())
+        supply.promise_lines(cursor, lines, reason, user_id)
+        supply.recompute(cursor, [l['product_id'] for l in lines], f'Đơn {oid} được hứa giao', user_id)
+        audit(cursor, 'ORDER_PROMISED', entity_type='order', entity_id=oid, detail=reason)
+        return jsonify(promise_view(cursor, order, oid, True)), 201
+
+    return run_transaction(work)
+
+
+@app.route('/api/promises/recompute', methods=['POST'])
+@limiter.limit("10 per minute")
+def recompute_promises():
+    """Dùng khi số liệu đổi mà không có sự kiện nào (ví dụ PO vừa quá hạn)."""
+    err = admin_required()
+    if err: return err
+    d = request.get_json(silent=True) or {}
+    clean, err_msg = extract_whitelisted_fields(d, {'ProductID', 'Reason'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+
+    def work(cursor):
+        sku = str(clean.get('ProductID') or '').strip()
+        if sku:
+            product_pk = id_of(cursor, 'product', sku)
+            if not product_pk:
+                raise ApiError('Sản phẩm không tồn tại', 404)
+            product_ids = [product_pk]
+        else:
+            cursor.execute("""
+                SELECT DISTINCT i.product_id FROM order_promise p
+                JOIN sales_order_item i ON i.id = p.order_item_id
+                JOIN sales_order o ON o.id = i.order_id WHERE o.status='Pending'
+            """)
+            product_ids = [r['product_id'] for r in cursor.fetchall()]
+        supply.lock_products(cursor, product_ids)
+        changed = supply.recompute(cursor, product_ids, str(clean.get('Reason') or 'Tính lại lời hứa'),
+                                   user_id_by_username(cursor, current_identity()))
+        return jsonify({'AffectedPromises': changed})
+
+    return run_transaction(work)
+
+
+@app.route('/api/orders/<oid>/shortage-pr', methods=['POST'])
+@limiter.limit("20 per minute")
+def create_shortage_requisition(oid):
+    """PR đúng số còn thiếu của đơn Pending, liên kết dòng đơn; bấm lại không sinh trùng."""
+    err = admin_required()
+    if err: return err
+    d = request.get_json(silent=True) or {}
+    clean, err_msg = extract_whitelisted_fields(d, {'WarehouseID'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+    warehouse_code = str(clean.get('WarehouseID') or '').strip()
+
+    def work(cursor):
+        warehouse_pk = None
+        if warehouse_code:
+            warehouse_pk = id_of(cursor, 'warehouse', warehouse_code)
+            if not warehouse_pk:
+                raise ApiError('Kho không tồn tại', 400)
+        order, lines = pending_order_lines(cursor, oid)
+        today = date.today()
+        user_id = user_id_by_username(cursor, current_identity())
+
+        def shortages():
+            return [supply.atp(cursor, l['product_id'], l['quantity'], today, l['id'])['Shortage'] for l in lines]
+
+        # Đơn đang mua bù thì giữ chỗ ưu tiên (bản chụp lời hứa), nếu không hai đơn cùng tính một lượng tồn
+        if any(shortages()):
+            supply.promise_lines(cursor, lines, 'Lập yêu cầu mua cho phần thiếu', user_id)
+            supply.recompute(cursor, [l['product_id'] for l in lines], f'Đơn {oid} lập yêu cầu mua', user_id)
+        report, to_buy = [], []
+        for line, shortage in zip(lines, shortages()):
+            requested, refs = supply.pending_pr_quantity(cursor, line['id'], line['product_id'], today)
+            quantity = max(0, shortage - requested)
+            report.append({'LineNo': line['line_no'], 'ProductID': line['sku'], 'Shortage': shortage,
+                           'AlreadyRequested': requested, 'ExistingPRIDs': refs, 'NewQuantity': quantity})
+            if quantity:
+                to_buy.append((line, quantity))
+        if not to_buy:
+            message = ('Đơn không thiếu hàng' if not any(r['Shortage'] for r in report)
+                       else 'Phần thiếu đã có yêu cầu mua, không tạo thêm')
+            return jsonify({'message': message, 'PRID': None, 'Lines': report})
+        prid = next_code(cursor, 'PR', 'PR')
+        cursor.execute("""
+            INSERT INTO purchase_requisition (code, warehouse_id, requested_by_user_id, status, reason)
+            VALUES (%s, %s, %s, 'Pending_Approval', %s)
+        """, (prid, warehouse_pk, user_id, f'Thiếu hàng cho đơn {oid}'))
+        pr_pk = cursor.lastrowid
+        for line_no, (line, quantity) in enumerate(to_buy, start=1):
+            cursor.execute("INSERT INTO purchase_requisition_item (pr_id, line_no, product_id, quantity) "
+                           "VALUES (%s, %s, %s, %s)", (pr_pk, line_no, line['product_id'], quantity))
+            cursor.execute("INSERT INTO purchase_requisition_source (pr_item_id, order_item_id, quantity) "
+                           "VALUES (%s, %s, %s)", (cursor.lastrowid, line['id'], quantity))
+        audit(cursor, 'PR_CREATED', entity_type='pr', entity_id=prid, detail=f'Shortage of order {oid}')
+        return jsonify({'message': 'Đã tạo yêu cầu mua cho phần thiếu', 'PRID': prid, 'Lines': report}), 201
+
+    return run_transaction(work)
+
 
 # ══════════════════════════════════════════════════════
 #  RETURN ORDERS  (sales_return + sales_return_item; API vẫn phẳng: 1 sản phẩm / yêu cầu)
@@ -4322,7 +4877,7 @@ def receive_return_order(rid):
     cursor = None
     try:
         conn = get_connection()
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
         cursor.execute("""
             SELECT r.id, r.order_id, r.status, o.code AS OrderCode, oi.product_id, ri.quantity
@@ -4367,8 +4922,10 @@ def receive_return_order(rid):
             return jsonify({'error': 'Kho không tồn tại', 'code': 400}), 400
 
         user_id = user_id_by_username(cursor, current_identity())
+        supply.lock_products(cursor, [ret['product_id']])
         res = stock_change(cursor, ret['product_id'], warehouse_pk, int(ret['quantity']), 'SalesReturn',
                            'SalesReturn', ret['id'], f'Hoàn hàng từ đơn {ret["OrderCode"]}', user_id)
+        supply.recompute(cursor, [ret['product_id']], f'Nhập kho hàng trả {rid}', user_id)
         cursor.execute("""
             UPDATE sales_return SET status='Received', refund_status='Pending', received_at=NOW(),
                    received_by_user_id=%s WHERE id=%s
@@ -4609,7 +5166,7 @@ def complete_stocktake_session(sid):
     cursor = None
     try:
         conn = get_connection()
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
         cursor.execute("SELECT id, status, warehouse_id FROM stocktake_session WHERE code=%s FOR UPDATE", (sid,))
         session = cursor.fetchone()
@@ -4630,6 +5187,9 @@ def complete_stocktake_session(sid):
         user_id = user_id_by_username(cursor, current_identity())
         adjusted = 0
         skipped = 0
+        changed_products = [i['product_id'] for i in items
+                            if i['counted_qty'] is not None and int(i['counted_qty']) != int(i['system_qty'])]
+        supply.lock_products(cursor, changed_products)
         for item in items:
             if item['counted_qty'] is None:
                 continue
@@ -4648,6 +5208,7 @@ def complete_stocktake_session(sid):
                          'Stocktake', session['id'], 'Điều chỉnh theo kiểm kê', user_id)
             adjusted += 1
 
+        supply.recompute(cursor, changed_products, f'Kiểm kê {sid}', user_id)
         cursor.execute("""
             UPDATE stocktake_session SET status='Completed', completed_by_user_id=%s, completed_at=NOW() WHERE id=%s
         """, (user_id, session['id']))
