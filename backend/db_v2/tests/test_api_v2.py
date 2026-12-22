@@ -27,7 +27,7 @@ if os.environ.get("SC7_TEST_DB_HOST"):
         "DB_USER": os.environ.get("SC7_TEST_DB_USER", "root"),
         "DB_PASSWORD": os.environ.get("SC7_TEST_DB_PASSWORD", ""),
         "DB_NAME": "supplychain7vn",
-        "DB_SSL_DISABLED": "1",
+        "DB_SSL_DISABLED": os.environ.get("SC7_TEST_SSL_DISABLED", "1"),
         "CORS_ORIGINS": "http://localhost:3000",
     })
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
