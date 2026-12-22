@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useTheme } from "../../theme/ThemeContext";
 import { ROLE_VI } from "../../utils/format";
 import { ToastContainer, ColdStartBanner } from "../ui";
+import { Icon } from "../ui/icons";
 
 export const AppShell = ({
   navItems,
@@ -70,7 +71,7 @@ export const AppShell = ({
                 aria-label={collapsed ? "Mở rộng thanh menu" : "Thu gọn thanh menu"} aria-expanded={!collapsed}
                 title={collapsed ? "Mở rộng menu" : "Thu gọn menu"}
                 style={{ padding: "4px 8px", minHeight: 30, fontSize: 14, alignItems: "center" }}>
-                {collapsed ? "»" : "«"}
+                <Icon name="panel" size={16} />
               </button>
             </div>
           </div>
@@ -86,7 +87,7 @@ export const AppShell = ({
                 )}
                 <Link to={`/${n.id}`} title={n.label} className={`nav-item ${activePage === n.id ? "active" : ""}`}
                   aria-current={activePage === n.id ? "page" : undefined} style={{ textDecoration: "none" }}>
-                  <span aria-hidden="true" style={{ fontSize: 16 }}>{n.icon}</span>
+                  <Icon name={n.id} fallback={n.icon} />
                   <span className="nav-label">{n.label}</span>
                   {n.id === "orders" && pendingCount > 0 && (
                     <span className="tabular-nums nav-badge-text" style={{ marginLeft: "auto", background: "var(--primary)", borderRadius: 8, padding: "1px 7px", fontSize: 11, color: "var(--primary-fg)" }}>{pendingCount}</span>
@@ -100,7 +101,7 @@ export const AppShell = ({
           </nav>
 
           <div className="sidebar-foot" style={{ padding: "14px 16px", borderTop: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ width: 34, height: 34, background: "var(--primary)", color: "var(--primary-fg)", borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, flexShrink: 0 }} aria-hidden="true">👤</div>
+            <div style={{ width: 34, height: 34, background: "var(--primary)", color: "var(--primary-fg)", borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, flexShrink: 0 }} aria-hidden="true"><Icon name="user" size={17} /></div>
             <div className="user-meta" style={{ minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{displayName}</div>
               <div style={{ fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={displayEmail}>
@@ -109,7 +110,7 @@ export const AppShell = ({
             </div>
             <button type="button" aria-label="Đăng xuất" title="Đăng xuất" onClick={onLogout} className="btn-danger"
               style={{ marginLeft: "auto", width: 32, height: 32, padding: 0, flexShrink: 0 }}>
-              ⏻
+              <Icon name="logout" size={16} />
             </button>
           </div>
         </aside>

@@ -76,7 +76,7 @@ const InvoiceModal = ({ order, customer, product, onClose }) => {
     <>
       <div style={{ position:"fixed", inset:0, background:"rgba(17,24,39,0.6)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:2000, padding:20 }} onClick={e => { if(e.target === e.currentTarget) onClose(); }}>
         <div className="glass fade-up" style={{ width:660, maxWidth:"95vw", maxHeight:"92vh", borderRadius:12, overflow:"hidden", display:"flex", flexDirection:"column" }}>
-          <div style={{ padding:"16px 24px", borderBottom:"1px solid #E5E7EB", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0, background:"#F9FAFB" }}>
+          <div style={{ padding:"16px 24px", borderBottom:"1px solid var(--border)", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0, background:"var(--surface-subtle)" }}>
             <div style={{ display:"flex", alignItems:"center", gap:10 }}>
               <span style={{ fontSize:18 }}>🧾</span>
               <span style={{ fontFamily:"var(--font-head)", fontSize:17, fontWeight:600 }}>Hóa đơn — {order.OrderID}</span>
@@ -85,18 +85,18 @@ const InvoiceModal = ({ order, customer, product, onClose }) => {
               <button className="btn-primary" onClick={handlePrint} style={{ padding:"8px 18px", fontSize:13, display:"flex", alignItems:"center", gap:7, borderRadius:9 }}>
                 🖨 In hóa đơn
               </button>
-              <button onClick={onClose} style={{ background:"#FFFFFF", border:"1px solid #D1D5DB", color:"#6B7280", cursor:"pointer", borderRadius:8, width:32, height:32, fontSize:18, display:"flex", alignItems:"center", justifyContent:"center" }}>×</button>
+              <button onClick={onClose} style={{ background:"#FFFFFF", border:"1px solid #D1D5DB", color:"var(--text-muted)", cursor:"pointer", borderRadius:8, width:32, height:32, fontSize:18, display:"flex", alignItems:"center", justifyContent:"center" }}>×</button>
             </div>
           </div>
 
           <div style={{ overflowY:"auto", flex:1 }}>
             <div id="SupplyChain7VN-invoice-content" style={{ padding:40, background:"#ffffff", color:"#111", fontFamily:"'Be Vietnam Pro', Georgia, sans-serif" }}>
-              <div style={{ background:"#DA251D", height:4, borderRadius:2, marginBottom:36 }} />
+              <div style={{ background:"#C81E1E", height:4, borderRadius:2, marginBottom:36 }} />
 
               <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:32 }}>
                 <div>
                   <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:8 }}>
-                    <div style={{ width:44, height:44, background:"linear-gradient(135deg,#DA251D,#FFCD00)", borderRadius:12, display:"flex", alignItems:"center", justifyContent:"center", fontSize:22, color:"#fff" }}>⬡</div>
+                    <div style={{ width:44, height:44, background:"linear-gradient(135deg,#C81E1E,#FFCD00)", borderRadius:12, display:"flex", alignItems:"center", justifyContent:"center", fontSize:22, color:"#fff" }}>⬡</div>
                     <div style={{ fontFamily:"Georgia, serif", fontSize:24, fontWeight:700, color:"#111", letterSpacing:-0.5 }}>
                       Supply<span style={{ color:"#FFCD00" }}>Chain7VN</span>
                     </div>
@@ -116,27 +116,27 @@ const InvoiceModal = ({ order, customer, product, onClose }) => {
                 </div>
               </div>
 
-              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:0, marginBottom:28, border:"1.5px solid #ede9ff", borderRadius:12, overflow:"hidden" }}>
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:0, marginBottom:28, border:"1.5px solid var(--border)", borderRadius:12, overflow:"hidden" }}>
                 {[["Số hóa đơn", invoiceNum],["Ngày phát hành", date],["Ngày đến hạn", dueDate]].map(([l,v], idx) => (
-                  <div key={l} style={{ padding:"16px 20px", background: idx===0 ? "#f5f2ff" : "#faf9ff", borderRight: idx < 2 ? "1.5px solid #ede9ff" : "none" }}>
-                    <div style={{ fontSize:10, color:"#9a8fb5", letterSpacing:1.5, marginBottom:5, textTransform:"uppercase" }}>{l}</div>
+                  <div key={l} style={{ padding:"16px 20px", background: idx===0 ? "var(--surface-subtle)" : "#faf9ff", borderRight: idx < 2 ? "1.5px solid var(--border)" : "none" }}>
+                    <div style={{ fontSize:10, color:"var(--text-muted)", letterSpacing:1.5, marginBottom:5, textTransform:"uppercase" }}>{l}</div>
                     <div style={{ fontSize:14, fontWeight:700, color:"#2d1d6e" }}>{v}</div>
                   </div>
                 ))}
               </div>
 
               <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16, marginBottom:28 }}>
-                <div style={{ background:"#f5f2ff", borderRadius:12, padding:"18px 20px", border:"1.5px solid #ede9ff" }}>
-                  <div style={{ fontSize:10, color:"#9a8fb5", letterSpacing:2, marginBottom:10, textTransform:"uppercase" }}>Khách hàng</div>
+                <div style={{ background:"var(--surface-subtle)", borderRadius:12, padding:"18px 20px", border:"1.5px solid var(--border)" }}>
+                  <div style={{ fontSize:10, color:"var(--text-muted)", letterSpacing:2, marginBottom:10, textTransform:"uppercase" }}>Khách hàng</div>
                   <div style={{ fontSize:17, fontWeight:700, color:"#2d1d6e", marginBottom:5 }}>{customer?.CustomerName || order.CustomerID}</div>
-                  <div style={{ fontSize:12, color:"#777", marginBottom:3 }}>Mã KH: <span style={{ fontWeight:600, color:"#555" }}>{order.CustomerID}</span></div>
-                  <div style={{ fontSize:12, color:"#777", marginBottom:3 }}>MST: <span style={{ fontWeight:600, color:"#555" }}>{customer?.TaxCode || "—"}</span></div>
+                  <div style={{ fontSize:12, color:"var(--text-muted)", marginBottom:3 }}>Mã KH: <span style={{ fontWeight:600, color:"#555" }}>{order.CustomerID}</span></div>
+                  <div style={{ fontSize:12, color:"var(--text-muted)", marginBottom:3 }}>MST: <span style={{ fontWeight:600, color:"#555" }}>{customer?.TaxCode || "—"}</span></div>
                   <div style={{ fontSize:11, color:"#999", marginBottom:3, fontStyle:"italic" }}>{customer?.CustomerType === "Business" ? "Doanh nghiệp" : "Cá nhân"}</div>
-                  {customer?.ContactNumber && <div style={{ fontSize:12, color:"#777", marginBottom:3 }}>📞 {customer.ContactNumber}</div>}
-                  {customer?.Address && <div style={{ fontSize:12, color:"#777" }}>📍 {customer.Address}</div>}
+                  {customer?.ContactNumber && <div style={{ fontSize:12, color:"var(--text-muted)", marginBottom:3 }}>{customer.ContactNumber}</div>}
+                  {customer?.Address && <div style={{ fontSize:12, color:"var(--text-muted)" }}>{customer.Address}</div>}
                 </div>
-                <div style={{ background:"#f9f8ff", borderRadius:12, padding:"18px 20px", border:"1.5px solid #ede9ff" }}>
-                  <div style={{ fontSize:10, color:"#9a8fb5", letterSpacing:2, marginBottom:10, textTransform:"uppercase" }}>Chi tiết đơn hàng</div>
+                <div style={{ background:"#f9f8ff", borderRadius:12, padding:"18px 20px", border:"1.5px solid var(--border)" }}>
+                  <div style={{ fontSize:10, color:"var(--text-muted)", letterSpacing:2, marginBottom:10, textTransform:"uppercase" }}>Chi tiết đơn hàng</div>
                   {[
                     ["Mã đơn hàng", order.OrderID],
                     ["Ngày đặt hàng", order.OrderDate],
@@ -144,16 +144,16 @@ const InvoiceModal = ({ order, customer, product, onClose }) => {
                     ["Phương thức TT", order.PaymentMethod || "Tiền mặt"],
                     ["Số hóa đơn", order.InvoiceNumber || "—"],
                   ].map(([l,v]) => (
-                    <div key={l} style={{ fontSize:12, color:"#777", marginBottom:5 }}>
+                    <div key={l} style={{ fontSize:12, color:"var(--text-muted)", marginBottom:5 }}>
                       {l}: <span style={{ fontWeight:700, color:"#333" }}>{v}</span>
                     </div>
                   ))}
                 </div>
               </div>
 
-              <table style={{ width:"100%", borderCollapse:"collapse", marginBottom:24, borderRadius:12, overflow:"hidden", border:"1.5px solid #ede9ff" }}>
+              <table style={{ width:"100%", borderCollapse:"collapse", marginBottom:24, borderRadius:12, overflow:"hidden", border:"1.5px solid var(--border)" }}>
                 <thead>
-                  <tr style={{ background:"#DA251D" }}>
+                  <tr style={{ background:"#C81E1E" }}>
                     {["#","Sản phẩm","Danh mục","Đơn giá","SL","Thành tiền"].map(h => (
                       <th key={h} style={{ padding:"12px 16px", textAlign:"left", fontSize:11, letterSpacing:1.5, color:"#fff", fontWeight:700 }}>{h.toUpperCase()}</th>
                     ))}
@@ -161,16 +161,16 @@ const InvoiceModal = ({ order, customer, product, onClose }) => {
                 </thead>
                 <tbody>
                   <tr style={{ background:"#fff" }}>
-                    <td style={{ padding:"18px 16px", fontSize:12, color:"#aaa", borderBottom:"1.5px solid #f0ecff" }}>1</td>
-                    <td style={{ padding:"18px 16px", fontWeight:700, color:"#1a0040", fontSize:14, borderBottom:"1.5px solid #f0ecff" }}>{product?.ProductName || order.ProductID || "—"}</td>
-                    <td style={{ padding:"18px 16px", fontSize:12, color:"#888", borderBottom:"1.5px solid #f0ecff" }}>
+                    <td style={{ padding:"18px 16px", fontSize:12, color:"#aaa", borderBottom:"1.5px solid var(--border)" }}>1</td>
+                    <td style={{ padding:"18px 16px", fontWeight:700, color:"#1a0040", fontSize:14, borderBottom:"1.5px solid var(--border)" }}>{product?.ProductName || order.ProductID || "—"}</td>
+                    <td style={{ padding:"18px 16px", fontSize:12, color:"#888", borderBottom:"1.5px solid var(--border)" }}>
                       {product?.Category ? (
-                        <span style={{ background:"#f0ecff", color:"#DA251D", borderRadius:20, padding:"3px 10px", fontSize:11, fontWeight:600 }}>{catVi(product.Category)}</span>
+                        <span style={{ background:"var(--border)", color:"#C81E1E", borderRadius:20, padding:"3px 10px", fontSize:11, fontWeight:600 }}>{catVi(product.Category)}</span>
                       ) : "—"}
                     </td>
-                    <td style={{ padding:"18px 16px", fontSize:13, color:"#444", borderBottom:"1.5px solid #f0ecff" }}>{fmtVnd(product ? product.UnitPrice : bill)}</td>
-                    <td style={{ padding:"18px 16px", fontSize:13, color:"#444", borderBottom:"1.5px solid #f0ecff" }}>{order.Quantity > 0 ? order.Quantity : 1}</td>
-                    <td style={{ padding:"18px 16px", fontSize:15, fontWeight:800, color:"#DA251D", borderBottom:"1.5px solid #f0ecff" }}>{fmtVnd(bill)}</td>
+                    <td style={{ padding:"18px 16px", fontSize:13, color:"#444", borderBottom:"1.5px solid var(--border)" }}>{fmtVnd(product ? product.UnitPrice : bill)}</td>
+                    <td style={{ padding:"18px 16px", fontSize:13, color:"#444", borderBottom:"1.5px solid var(--border)" }}>{order.Quantity > 0 ? order.Quantity : 1}</td>
+                    <td style={{ padding:"18px 16px", fontSize:15, fontWeight:800, color:"#C81E1E", borderBottom:"1.5px solid var(--border)" }}>{fmtVnd(bill)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -178,20 +178,20 @@ const InvoiceModal = ({ order, customer, product, onClose }) => {
               <div style={{ display:"flex", justifyContent:"flex-end", marginBottom:32 }}>
                 <div style={{ width:290 }}>
                   {[["Tạm tính", fmtVnd(bill)],["Thuế GTGT (" + (order.VatRate || 0) + "%)", fmtVnd(parseFloat(order.VatAmount) || Math.round(bill * (order.VatRate || 0) / 100))],["Giảm giá", "0 ₫"]].map(([l,v]) => (
-                    <div key={l} style={{ display:"flex", justifyContent:"space-between", padding:"9px 4px", borderBottom:"1.5px solid #f0ecff", fontSize:13, color:"#666" }}>
+                    <div key={l} style={{ display:"flex", justifyContent:"space-between", padding:"9px 4px", borderBottom:"1.5px solid var(--border)", fontSize:13, color:"#666" }}>
                       <span>{l}</span><span style={{ fontWeight:600 }}>{v}</span>
                     </div>
                   ))}
-                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"15px 18px", background:"#DA251D", borderRadius:8, marginTop:12 }}>
+                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"15px 18px", background:"#C81E1E", borderRadius:8, marginTop:12 }}>
                     <span style={{ fontSize:13, fontWeight:700, color:"rgba(255,255,255,0.85)", letterSpacing:1 }}>TỔNG CỘNG</span>
                     <span style={{ fontSize:22, fontWeight:800, color:"#fff" }}>{fmtVnd(bill + (parseFloat(order.VatAmount) || Math.round(bill * (order.VatRate || 0) / 100)))}</span>
                   </div>
                 </div>
               </div>
 
-              <div style={{ borderTop:"2px solid #ede9ff", paddingTop:20, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+              <div style={{ borderTop:"2px solid var(--border)", paddingTop:20, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
                 <div style={{ fontSize:11, color:"#bbb" }}>© 2026 SupplyChain7VN · Nền tảng QUẢN LÝ CHUỖI CUNG ỨNG</div>
-                <div style={{ fontSize:12, color:"#9a8fb5", fontStyle:"italic" }}>Cảm ơn quý khách đã đồng hành! 🙏</div>
+                <div style={{ fontSize:12, color:"var(--text-muted)", fontStyle:"italic" }}>Cảm ơn quý khách đã đồng hành! 🙏</div>
               </div>
             </div>
           </div>
@@ -255,7 +255,7 @@ const Dashboard = () => {
       <div style={{ marginBottom:30 }}>
         <div style={{ fontFamily:"var(--font-head)", fontSize:30, fontWeight:700 }}>Tổng quan</div>
         <div style={{ color:"var(--muted)", fontSize:13, marginTop:6 }}>
-          <span className="blink" style={{ color:"#DA251D", marginRight:8 }}>●</span>
+          <span className="blink" style={{ color:"#C81E1E", marginRight:8 }}>●</span>
           Trực tiếp · {new Date().toLocaleString()}
         </div>
       </div>
@@ -293,22 +293,22 @@ const Dashboard = () => {
       )}
 
       <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:16, marginBottom:16 }}>
-        <StatCard label="Nhà cung cấp"   value={T.SupplierCount ?? s.length} sub="đã đăng ký"          gradient="#DA251D,#FFCD00" icon="🏭" />
-        <StatCard label="Sản phẩm"    value={T.ProductCount ?? p.length} sub="trong danh mục"          gradient="#FFCD00,#B71C1C" icon="📦" />
-        <StatCard label="Khách hàng"   value={T.CustomerCount ?? c.length} sub={`${T.OrganizationCount ?? 0} tổ chức`} gradient="#FFE082,#DA251D" icon="👥" />
-        <StatCard label="Tổng doanh thu" value={fmtVnd(totalRevenue)} sub="đơn hợp lệ" gradient="#FF8F00,#FFCD00" icon="💰" />
+        <StatCard label="Nhà cung cấp"   value={T.SupplierCount ?? s.length} sub="đã đăng ký"          gradient="#C81E1E,#FFCD00" />
+        <StatCard label="Sản phẩm"    value={T.ProductCount ?? p.length} sub="trong danh mục"          gradient="#FFCD00,#B71C1C" />
+        <StatCard label="Khách hàng"   value={T.CustomerCount ?? c.length} sub={`${T.OrganizationCount ?? 0} tổ chức`} gradient="#FFE082,#C81E1E" />
+        <StatCard label="Tổng doanh thu" value={fmtVnd(totalRevenue)} sub="đơn hợp lệ" gradient="#FF8F00,#FFCD00" />
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:16, marginBottom:24 }}>
-        <StatCard label="Tồn kho" value={(T.InventoryUnits ?? inv.reduce((a,i)=>a+Number(i.QuantityAvailable||0),0)).toLocaleString('vi-VN')} sub="đơn vị trong kho" gradient="#0EA5E9,#22D3EE" icon="📊" />
-        <StatCard label="Giá trị tồn kho" value={fmtVnd(T.InventoryValue || 0)} sub="theo giá bán" gradient="#10B981,#34D399" icon="🏷" />
-        <StatCard label="Tồn thấp" value={T.LowStockCount ?? lowStock.length} sub="mặt hàng dưới ngưỡng" gradient="#F59E0B,#FBBF24" icon="⚠️" />
-        <StatCard label="Người dùng tổ chức" value={T.OrgUserCount ?? 0} sub="org_manager + org_staff" gradient="#8B5CF6,#A78BFA" icon="🧑‍💼" />
+        <StatCard label="Tồn kho" value={(T.InventoryUnits ?? inv.reduce((a,i)=>a+Number(i.QuantityAvailable||0),0)).toLocaleString('vi-VN')} sub="đơn vị trong kho" gradient="#0EA5E9,#22D3EE" />
+        <StatCard label="Giá trị tồn kho" value={fmtVnd(T.InventoryValue || 0)} sub="theo giá bán" gradient="#10B981,#34D399" />
+        <StatCard label="Tồn thấp" value={T.LowStockCount ?? lowStock.length} sub="mặt hàng dưới ngưỡng" gradient="#F59E0B,#FBBF24" />
+        <StatCard label="Người dùng tổ chức" value={T.OrgUserCount ?? 0} sub="org_manager + org_staff" gradient="#8B5CF6,#A78BFA" />
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16, marginBottom:20 }}>
-        <GlassCard gradient="#DA251D,#FFE082">
-          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>📊 Mức tồn kho</div>
+        <GlassCard gradient="#C81E1E,#FFE082">
+          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>Mức tồn kho</div>
           <ResponsiveContainer width="100%" height={200}>
             <BarChart data={invData} margin={{top:0,right:0,left:-20,bottom:0}}>
               <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
@@ -323,7 +323,7 @@ const Dashboard = () => {
         </GlassCard>
 
         <GlassCard gradient="#FFCD00,#FF8F00">
-          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>🍩 Giá trị tồn kho theo danh mục</div>
+          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>Giá trị tồn kho theo danh mục</div>
           <ResponsiveContainer width="100%" height={200}>
             <PieChart>
               <Pie data={pieData} cx="50%" cy="50%" innerRadius={55} outerRadius={85} paddingAngle={4} dataKey="value" animationBegin={0} animationDuration={1000}>
@@ -344,8 +344,8 @@ const Dashboard = () => {
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16 }}>
-        <GlassCard gradient="#FFE082,#DA251D">
-          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>🏗 Sử dụng kho hàng</div>
+        <GlassCard gradient="#FFE082,#C81E1E">
+          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>Sử dụng kho hàng</div>
           <ResponsiveContainer width="100%" height={180}>
             <BarChart data={whData} margin={{top:0,right:0,left:-20,bottom:0}}>
               <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
@@ -359,7 +359,7 @@ const Dashboard = () => {
         </GlassCard>
 
         <GlassCard gradient="#FF8F00,#B71C1C">
-          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:16 }}>🛒 Đơn hàng gần đây</div>
+          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:16 }}>Đơn hàng gần đây</div>
           {o.slice().reverse().slice(0,5).map(x => (
             <div key={x.OrderID} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"10px 0", borderBottom:"1px solid rgba(0,0,0,0.04)" }}>
               <div>
@@ -368,7 +368,7 @@ const Dashboard = () => {
               </div>
               <div style={{ display:"flex", alignItems:"center", gap:10 }}>
                 <StatusBadge status={x.Status} />
-                <span style={{ fontWeight:700, color:"#1F2937", fontSize:14 }}>{fmtVnd(x.Bill)}</span>
+                <span style={{ fontWeight:700, color:"var(--text)", fontSize:14 }}>{fmtVnd(x.Bill)}</span>
               </div>
             </div>
           ))}
@@ -377,7 +377,7 @@ const Dashboard = () => {
 
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16, marginTop:16 }}>
         <GlassCard gradient="#0EA5E9,#22D3EE">
-          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>📈 Nhập / xuất kho theo tháng</div>
+          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>Nhập / xuất kho theo tháng</div>
           {flowData.length === 0 ? (
             <div style={{ fontSize:13, color:"var(--muted)", padding:"30px 0", textAlign:"center" }}>Chưa có giao dịch kho.</div>
           ) : (
@@ -395,7 +395,7 @@ const Dashboard = () => {
         </GlassCard>
 
         <GlassCard gradient="#10B981,#34D399">
-          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>💰 Doanh thu theo tháng</div>
+          <div style={{ fontFamily:"var(--font-head)", fontWeight:600, fontSize:15, marginBottom:18 }}>Doanh thu theo tháng</div>
           {revData.length === 0 ? (
             <div style={{ fontSize:13, color:"var(--muted)", padding:"30px 0", textAlign:"center" }}>Chưa có dữ liệu doanh thu.</div>
           ) : (
@@ -405,7 +405,7 @@ const Dashboard = () => {
                 <XAxis dataKey="name" tick={{fontSize:10, fill:"#6B7280"}} />
                 <YAxis tick={{fontSize:10, fill:"#6B7280"}} tickFormatter={v => `${Math.round(v/1000000)}tr`} />
                 <Tooltip content={<CustomTooltip />} />
-                <Bar dataKey="Revenue" name="Doanh thu" fill="#DA251D" radius={[4,4,0,0]} />
+                <Bar dataKey="Revenue" name="Doanh thu" fill="#C81E1E" radius={[4,4,0,0]} />
               </BarChart>
             </ResponsiveContainer>
           )}
@@ -413,7 +413,7 @@ const Dashboard = () => {
       </div>
 
       <GlassCard style={{ marginTop:16, padding:0, overflow:"hidden" }}>
-        <div style={{ padding:"14px 18px", borderBottom:"1px solid #E5E7EB", fontWeight:600 }}>🏭 Top nhà cung cấp theo giá trị mua hàng</div>
+        <div style={{ padding:"14px 18px", borderBottom:"1px solid var(--border)", fontWeight:600 }}>Top nhà cung cấp theo giá trị mua hàng</div>
         {topSuppliers.length === 0 ? (
           <div style={{ fontSize:13, color:"var(--muted)", padding:"24px 18px" }}>Chưa có đơn mua hàng.</div>
         ) : (
@@ -422,7 +422,7 @@ const Dashboard = () => {
               <TableHeader cols={["Nhà cung cấp","Số đơn mua","Giá trị mua hàng"]} />
               <tbody>
                 {topSuppliers.map(s => (
-                  <tr key={s.SupplierID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                  <tr key={s.SupplierID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                     <td style={{ padding:"10px 16px", fontWeight:600, whiteSpace:"nowrap" }}>{s.SupplierName}</td>
                     <td style={{ padding:"10px 16px", textAlign:"right" }}>{s.OrderCount}</td>
                     <td style={{ padding:"10px 16px", textAlign:"right", fontWeight:600, whiteSpace:"nowrap" }}>{fmtVnd(s.PurchaseValue)}</td>
@@ -466,13 +466,13 @@ const Suppliers = () => {
     <div className="fade-up">
       <PageHeader crumb="NHÀ CUNG CẤP" title="Nhà cung cấp" sub={`${data.length} nhà cung cấp đã đăng ký`} action={addBtn} />
       <GlassCard style={{ marginBottom:16, padding:16 }}>
-        <GlassInput placeholder="🔍  Tìm theo tên hoặc mã..." value={search} onChange={e=>setSearch(e.target.value)} />
+        <GlassInput placeholder="Tìm theo tên hoặc mã..." value={search} onChange={e=>setSearch(e.target.value)} />
       </GlassCard>
       {loading ? (
         <GlassCard style={{ padding:0, overflow:'hidden' }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : filtered.length === 0 ? (
         <GlassCard style={{ padding:0 }}>
-          <EmptyState icon="🏭" title={search ? 'Không có nhà cung cấp nào khớp' : 'Chưa có nhà cung cấp'} sub={search ? 'Thử từ khóa khác.' : 'Thêm nhà cung cấp đầu tiên để bắt đầu.'} action={search ? null : ()=>{setForm(blank);setModal('add');}} actionLabel="+ Thêm nhà cung cấp" />
+          <EmptyState title={search ? 'Không có nhà cung cấp nào khớp' : 'Chưa có nhà cung cấp'} sub={search ? 'Thử từ khóa khác.' : 'Thêm nhà cung cấp đầu tiên để bắt đầu.'} action={search ? null : ()=>{setForm(blank);setModal('add');}} actionLabel="+ Thêm nhà cung cấp" />
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
@@ -480,7 +480,7 @@ const Suppliers = () => {
             <SortableHeader view={tv} cols={[{ label:"Mã NCC", sort:"id" }, { label:"Tên NCC", sort:"name" }, { label:"SĐT", sort:"phone" }, { label:"Địa điểm", sort:"loc" }, { label:"Đánh giá", sort:"rating" }, { label:"Đúng hạn", sort:"ontime" }, { label:"Thao tác" }]} />
             <tbody>
               {tv.rows.map(s => (
-                <tr key={s.SupplierID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                <tr key={s.SupplierID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={s.SupplierID} /></td>
                   <td style={{ padding:"12px 16px", fontWeight:600 }}>{s.SupplierName}</td>
                   <td style={{ padding:"12px 16px", color:"var(--muted)" }}>{s.ContactNumber}</td>
@@ -574,30 +574,30 @@ const Products = () => {
     <div className="fade-up">
       <PageHeader crumb="SẢN PHẨM" title="Sản phẩm" sub={`${data.length} sản phẩm trong danh mục`} action={addBtn} />
       <GlassCard style={{ marginBottom:16, padding:16 }}>
-        <GlassInput placeholder="🔍  Tìm kiếm sản phẩm..." value={search} onChange={e=>setSearch(e.target.value)} />
+        <GlassInput placeholder="Tìm kiếm sản phẩm..." value={search} onChange={e=>setSearch(e.target.value)} />
       </GlassCard>
       {loading ? (
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:16 }}>{[1,2,3,4,5,6].map(i=><SkeletonCard key={i} h={180}/>)}</div>
       ) : filtered.length === 0 ? (
-        <EmptyState icon="📦" title={search ? 'Không có sản phẩm nào khớp' : 'Chưa có sản phẩm'} sub={search ? 'Thử từ khóa khác.' : 'Thêm sản phẩm đầu tiên để bắt đầu.'} action={search ? null : ()=>{setForm({...blank,SupplierID:suppliers[0]?.SupplierID||''});setModal('add');}} actionLabel="+ Thêm sản phẩm" />
+        <EmptyState title={search ? 'Không có sản phẩm nào khớp' : 'Chưa có sản phẩm'} sub={search ? 'Thử từ khóa khác.' : 'Thêm sản phẩm đầu tiên để bắt đầu.'} action={search ? null : ()=>{setForm({...blank,SupplierID:suppliers[0]?.SupplierID||''});setModal('add');}} actionLabel="+ Thêm sản phẩm" />
       ) : (
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:16 }}>
           {filtered.map(p => {
             const sup  = suppliers.find(s=>s.SupplierID===p.SupplierID);
-            const grad = catGrad[p.Category]||"#DA251D,#FFCD00";
+            const grad = catGrad[p.Category]||"#C81E1E,#FFCD00";
             return (
               <Card3D key={p.ProductID} gradient={grad} style={{ padding:22 }}>
                 <div style={{ display:"flex", justifyContent:"space-between", marginBottom:12 }}>
                   <IdBadge id={p.ProductID} />
-                  <span style={{ background:"#F3F4F6", color:"#6B7280", border:"1px solid #E5E7EB", padding:"3px 10px", borderRadius:6, fontSize:11 }}>{catVi(p.Category)}</span>
+                  <span style={{ background:"var(--border)", color:"var(--text-muted)", border:"1px solid var(--border)", padding:"3px 10px", borderRadius:6, fontSize:11 }}>{catVi(p.Category)}</span>
                 </div>
                 <div style={{ fontFamily:"var(--font-head)", fontSize:17, fontWeight:600, marginBottom:6 }}>{p.ProductName}</div>
-                <div style={{ fontSize:12, color:"var(--muted)", marginBottom:4 }}>🏭 {sup?.SupplierName || p.SupplierID}</div>
+                <div style={{ fontSize:12, color:"var(--muted)", marginBottom:4 }}>{sup?.SupplierName || p.SupplierID}</div>
                 <div style={{ fontSize:11, color:"var(--muted)", marginBottom:16 }}>
                   📦 Đơn vị: {unitVi(p)} · 🌍 {p.Origin || "Việt Nam"}
                 </div>
                 <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-                  <span style={{ fontFamily:"var(--font-head)", fontSize:22, fontWeight:700, color:"#1F2937" }}>{fmtVnd(p.UnitPrice)}</span>
+                  <span style={{ fontFamily:"var(--font-head)", fontSize:22, fontWeight:700, color:"var(--text)" }}>{fmtVnd(p.UnitPrice)}</span>
                   <div style={{ display:"flex", gap:8 }}>
                     <button className="btn-ghost" onClick={()=>{setForm({...p});setModal("edit");}} style={{ fontSize:12, padding:"5px 12px" }}>Sửa</button>
                     <button className="btn-danger" onClick={()=>setDelTarget({id:p.ProductID,name:`${p.ProductID} — ${p.ProductName}`})} style={{ fontSize:12, padding:"5px 12px" }}>Xóa</button>
@@ -674,7 +674,7 @@ const Warehouses = () => {
       setModal(null); load();
     } catch (e) { showToast(e.message || 'Lưu kho hàng thất bại.', 'error'); }
   };
-  const grads = ["#DA251D,#FFE082","#FFCD00,#DA251D","#B71C1C,#FFCD00","#FFE082,#FF8F00"];
+  const grads = ["#C81E1E,#FFE082","#FFCD00,#C81E1E","#B71C1C,#FFCD00","#FFE082,#FF8F00"];
   const addBtn = <button className="btn-primary" onClick={()=>{setForm(blank);setModal("add");}}>+ Thêm kho hàng</button>;
 
   return (
@@ -683,7 +683,7 @@ const Warehouses = () => {
       {loading ? (
         <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16 }}>{[1,2,3,4].map(i=><SkeletonCard key={i} h={220}/>)}</div>
       ) : data.length === 0 ? (
-        <EmptyState icon="🏗" title="Chưa có kho hàng" sub="Thêm kho hàng đầu tiên để bắt đầu theo dõi vị trí tồn kho." action={()=>{setForm(blank);setModal('add');}} actionLabel="+ Thêm kho hàng" />
+        <EmptyState title="Chưa có kho hàng" sub="Thêm kho hàng đầu tiên để bắt đầu theo dõi vị trí tồn kho." action={()=>{setForm(blank);setModal('add');}} actionLabel="+ Thêm kho hàng" />
       ) : (
         <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16 }}>
           {data.map((w,i) => {
@@ -699,7 +699,7 @@ const Warehouses = () => {
                       <IdBadge id={w.WarehouseID} />
                       <span style={{ fontFamily:"var(--font-head)", fontSize:18, fontWeight:700 }}>{w.WarehouseName}</span>
                     </div>
-                    <div style={{ color:"var(--muted)", fontSize:12 }}>📍 {w.Location}</div>
+                    <div style={{ color:"var(--muted)", fontSize:12 }}>{w.Location}</div>
                   </div>
                   <div style={{ textAlign:"right" }}>
                     <div style={{ fontFamily:"var(--font-head)", fontSize:28, fontWeight:700, color:c }}>{pct}%</div>
@@ -807,12 +807,12 @@ const Inventory = () => {
     <div className="fade-up">
       <PageHeader crumb="TỒN KHO" title="Tồn kho" sub={`${data.length} bản ghi tồn kho`} action={addBtn} />
       <GlassCard style={{ marginBottom:16, padding:16 }}>
-        <GlassInput placeholder="🔍  Tìm kiếm tồn kho..." value={search} onChange={e=>setSearch(e.target.value)} />
+        <GlassInput placeholder="Tìm kiếm tồn kho..." value={search} onChange={e=>setSearch(e.target.value)} />
       </GlassCard>
       {loading ? (
         <GlassCard style={{ padding:0, overflow:"hidden" }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : filtered.length === 0 ? (
-        <GlassCard style={{ padding:0 }}><EmptyState icon="📋" title={search ? 'Không có bản ghi nào khớp' : 'Chưa có bản ghi tồn kho'} sub={search ? 'Thử từ khóa khác.' : 'Thêm bản ghi tồn kho đầu tiên.'} action={search ? null : ()=>{setForm({...blank,ProductID:products[0]?.ProductID||'',WarehouseID:warehouses[0]?.WarehouseID||''});setModal('add');}} actionLabel="+ Thêm tồn kho" /></GlassCard>
+        <GlassCard style={{ padding:0 }}><EmptyState title={search ? 'Không có bản ghi nào khớp' : 'Chưa có bản ghi tồn kho'} sub={search ? 'Thử từ khóa khác.' : 'Thêm bản ghi tồn kho đầu tiên.'} action={search ? null : ()=>{setForm({...blank,ProductID:products[0]?.ProductID||'',WarehouseID:warehouses[0]?.WarehouseID||''});setModal('add');}} actionLabel="+ Thêm tồn kho" /></GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
           <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
@@ -823,7 +823,7 @@ const Inventory = () => {
                 const wh   = warehouses.find(w=>w.WarehouseID===i.WarehouseID);
                 const c    = i.QuantityAvailable<100?"#DC2626":i.QuantityAvailable<500?"#D97706":"#16A34A";
                 return (
-                  <tr key={i.InventoryID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                  <tr key={i.InventoryID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                     <td style={{ padding:"12px 16px" }}><IdBadge id={i.InventoryID} /></td>
                     <td style={{ padding:"12px 16px", fontWeight:600 }}>{prod?.ProductName||i.ProductID}</td>
                     <td style={{ padding:"12px 16px", color:"var(--muted)" }}>{wh?.WarehouseName||i.WarehouseID}</td>
@@ -874,7 +874,7 @@ const Inventory = () => {
       {adjustTarget && (
         <Modal title="Điều chỉnh tồn kho" onClose={()=>setAdjustTarget(null)}>
           <div style={{ display:"grid", gap:14 }}>
-            <div style={{ background:"#F8FAFC", border:"1px solid #E2E8F0", borderRadius:10, padding:"10px 14px", fontSize:13, color:"#475569" }}>
+            <div style={{ background:"var(--surface-subtle)", border:"1px solid var(--border)", borderRadius:10, padding:"10px 14px", fontSize:13, color:"var(--text-secondary)" }}>
               <div>{adjustTarget.productName} · {adjustTarget.warehouseName}</div>
               <div style={{ marginTop:4 }}>Tồn hiện tại: <strong>{adjustTarget.QuantityAvailable}</strong> · Mã: {adjustTarget.InventoryID}</div>
             </div>
@@ -939,19 +939,19 @@ const Customers = () => {
     } catch (e) { showToast(e.message || 'Lưu khách hàng thất bại.', 'error'); }
   };
   const filtered = data.filter(c => c.CustomerName.toLowerCase().includes(search.toLowerCase()));
-  const grads = ["#DA251D,#FFCD00","#FFCD00,#FFE082","#FFE082,#FF8F00","#FF8F00,#DA251D","#B71C1C,#FFCD00"];
+  const grads = ["#C81E1E,#FFCD00","#FFCD00,#FFE082","#FFE082,#FF8F00","#FF8F00,#C81E1E","#B71C1C,#FFCD00"];
   const addBtn = <button className="btn-primary" onClick={()=>{setForm(blank);setModal("add");}}>+ Thêm khách hàng</button>;
 
   return (
     <div className="fade-up">
       <PageHeader crumb="KHÁCH HÀNG" title="Khách hàng" sub={`${data.length} khách hàng đã đăng ký`} action={addBtn} />
       <GlassCard style={{ marginBottom:16, padding:16 }}>
-        <GlassInput placeholder="🔍  Tìm kiếm khách hàng..." value={search} onChange={e=>setSearch(e.target.value)} />
+        <GlassInput placeholder="Tìm kiếm khách hàng..." value={search} onChange={e=>setSearch(e.target.value)} />
       </GlassCard>
       {loading ? (
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:16 }}>{[1,2,3,4,5,6].map(i=><SkeletonCard key={i} h={200}/>)}</div>
       ) : filtered.length === 0 ? (
-        <EmptyState icon="👥" title={search ? 'Không có khách hàng nào khớp' : 'Chưa có khách hàng'} sub={search ? 'Thử từ khóa khác.' : 'Thêm khách hàng đầu tiên để bắt đầu nhận đơn.'} action={search ? null : ()=>{setForm(blank);setModal('add');}} actionLabel="+ Thêm khách hàng" />
+        <EmptyState title={search ? 'Không có khách hàng nào khớp' : 'Chưa có khách hàng'} sub={search ? 'Thử từ khóa khác.' : 'Thêm khách hàng đầu tiên để bắt đầu nhận đơn.'} action={search ? null : ()=>{setForm(blank);setModal('add');}} actionLabel="+ Thêm khách hàng" />
       ) : (
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:16 }}>
           {filtered.map((c,i) => {
@@ -959,10 +959,10 @@ const Customers = () => {
             return (
               <Card3D key={c.CustomerID} gradient={grad} style={{ padding:22 }}>
                 <div style={{ marginBottom:14 }}><IdBadge id={c.CustomerID} /></div>
-                <div style={{ width:48, height:48, borderRadius:14, background:"#DA251D", color:"#fff", display:"flex", alignItems:"center", justifyContent:"center", fontSize:22, fontWeight:700, marginBottom:12 }}>{c.CustomerName.charAt(0)}</div>
+                <div style={{ width:48, height:48, borderRadius:14, background:"#C81E1E", color:"#fff", display:"flex", alignItems:"center", justifyContent:"center", fontSize:22, fontWeight:700, marginBottom:12 }}>{c.CustomerName.charAt(0)}</div>
                 <div style={{ fontFamily:"var(--font-head)", fontSize:17, fontWeight:600, marginBottom:6 }}>{c.CustomerName}</div>
-                <div style={{ fontSize:12, color:"var(--muted)", marginBottom:4 }}>📞 {c.ContactNumber}</div>
-                <div style={{ fontSize:12, color:"var(--muted)", marginBottom:16 }}>📍 {c.Address}</div>
+                <div style={{ fontSize:12, color:"var(--muted)", marginBottom:4 }}>{c.ContactNumber}</div>
+                <div style={{ fontSize:12, color:"var(--muted)", marginBottom:16 }}>{c.Address}</div>
                 <div style={{ display:"flex", gap:8 }}>
                   <button className="btn-ghost" onClick={()=>{setForm({...c});setModal("edit");}} style={{ fontSize:12, padding:"5px 12px" }}>Sửa</button>
                   <button className="btn-danger" onClick={()=>setDelTarget({id:c.CustomerID,name:c.CustomerName})} style={{ fontSize:12, padding:"5px 12px" }}>Xóa</button>
@@ -1129,7 +1129,7 @@ const Orders = ({ refreshPending, role }) => {
             className={statusFilter===f ? "btn-primary" : "btn-ghost"}
             style={{ padding:"7px 16px", fontSize:13 }}>
             {f === "All" ? "Tất cả" : (STATUS_VI[f] || f)}
-            {f==="Pending" && pendingCount > 0 && <span style={{ marginLeft:6, background:"#DA251D", borderRadius:8, padding:"1px 6px", fontSize:11 }}>{pendingCount}</span>}
+            {f==="Pending" && pendingCount > 0 && <span style={{ marginLeft:6, background:"#C81E1E", borderRadius:8, padding:"1px 6px", fontSize:11 }}>{pendingCount}</span>}
           </button>
         ))}
       </div>
@@ -1138,7 +1138,7 @@ const Orders = ({ refreshPending, role }) => {
         <div style={{ display:"flex", gap:12, alignItems:"flex-end", flexWrap:"wrap" }}>
           <div style={{ flex:"1 1 260px" }}>
             <Label>TÌM KIẾM</Label>
-            <GlassInput placeholder="🔍  Tìm theo khách hàng hoặc mã đơn..." value={search} onChange={e=>setSearch(e.target.value)} />
+            <GlassInput placeholder="Tìm theo khách hàng hoặc mã đơn..." value={search} onChange={e=>setSearch(e.target.value)} />
           </div>
           <div style={{ width:170 }}>
             <Label>TỪ NGÀY</Label>
@@ -1162,7 +1162,6 @@ const Orders = ({ refreshPending, role }) => {
         // ✅ FIXED: Removed "Place your first order" CTA — orders come from Customer Portal
         <GlassCard style={{ padding:0 }}>
           <EmptyState
-            icon="🛒"
             title={(search || hasDateFilter) ? 'Không có đơn hàng nào khớp' : 'Chưa có đơn hàng'}
             sub={(search || hasDateFilter) ? 'Thử từ khóa hoặc khoảng ngày khác.' : 'Đơn hàng do khách hàng đặt qua Cổng khách hàng sẽ xuất hiện ở đây.'}
           />
@@ -1176,17 +1175,17 @@ const Orders = ({ refreshPending, role }) => {
                 const cust = customers.find(c=>c.CustomerID===o.CustomerID);
                 const prod = products.find(p=>p.ProductID===o.ProductID);
                 return (
-                  <tr key={o.OrderID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                  <tr key={o.OrderID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                     <td style={{ padding:"12px 16px" }}>
                       <button className="order-id-btn" onClick={() => setInvoiceOrder(o)} title="Xem hóa đơn">
                         🧾 {o.OrderID}
                       </button>
                     </td>
                     <td style={{ padding:"12px 16px", color:"var(--muted)" }}>{o.OrderDate}</td>
-                    <td style={{ padding:"12px 16px", fontWeight:700, color:"#1F2937" }}>{fmtVnd(o.Bill)}</td>
+                    <td style={{ padding:"12px 16px", fontWeight:700, color:"var(--text)" }}>{fmtVnd(o.Bill)}</td>
                     <td style={{ padding:"12px 16px", fontWeight:600 }}>{cust?.CustomerName||o.CustomerName||o.CustomerID}</td>
                     <td style={{ padding:"12px 16px" }}>
-                      <span style={{ background:"#FEF2F2", color:"#DA251D", border:"1px solid #FECACA", padding:"3px 10px", borderRadius:6, fontSize:11 }}>
+                      <span style={{ background:"#FEF2F2", color:"#C81E1E", border:"1px solid #FECACA", padding:"3px 10px", borderRadius:6, fontSize:11 }}>
                         {prod?.ProductName||o.ProductID||"—"}{o.Quantity > 1 ? ` × ${o.Quantity}` : ""}
                       </span>
                     </td>
@@ -1237,7 +1236,7 @@ const Orders = ({ refreshPending, role }) => {
               }} style={{width:"100%"}}>
                 {products.map(p=><option key={p.ProductID} value={p.ProductID}>{p.ProductName}</option>)}
               </GlassSelect>
-              {form.ProductID && <div style={{fontSize:11,color:'#B45309',marginTop:5}}>💡 Tự động tính từ đơn giá × số lượng — chỉnh lại bên dưới nếu cần.</div>}
+              {form.ProductID && <div style={{fontSize:11,color:'#B45309',marginTop:5}}>Tự động tính từ đơn giá × số lượng — chỉnh lại bên dưới nếu cần.</div>}
             </div>
             <div><Label>NGÀY ĐẶT HÀNG</Label><GlassInput type="date" value={form.OrderDate||""} onChange={e=>setForm({...form,OrderDate:e.target.value})} /></div>
             <div><Label>SỐ LƯỢNG</Label><GlassInput type="number" min={1} value={form.Quantity||1} onChange={e=>{
@@ -1386,7 +1385,7 @@ const PurchaseOrders = () => {
         <GlassCard style={{ padding:0, overflow:'hidden' }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : data.length === 0 ? (
         <GlassCard style={{ padding:0 }}>
-          <EmptyState icon="📥" title="Chưa có đơn mua hàng" sub="Tạo đơn mua để nhập thêm hàng vào kho." action={openAdd} actionLabel="+ Tạo đơn mua" />
+          <EmptyState title="Chưa có đơn mua hàng" sub="Tạo đơn mua để nhập thêm hàng vào kho." action={openAdd} actionLabel="+ Tạo đơn mua" />
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
@@ -1398,7 +1397,7 @@ const PurchaseOrders = () => {
                 const received = Number(po.ReceivedQuantity ?? 0);
                 const canReceive = ["Ordered","Sent","Partially_Received"].includes(po.Status);
                 return (
-                <tr key={po.POID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                <tr key={po.POID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={po.POID} />{po.PRID && <div style={{ fontSize:10, color:"var(--muted)", marginTop:3 }}>từ {po.PRID}</div>}</td>
                   <td style={{ padding:"12px 16px", fontWeight:600 }}>{po.SupplierName}</td>
                   <td style={{ padding:"12px 16px", maxWidth:220 }}>
@@ -1409,7 +1408,7 @@ const PurchaseOrders = () => {
                   </td>
                   <td style={{ padding:"12px 16px", textAlign:"right" }}>{total}</td>
                   <td style={{ padding:"12px 16px", textAlign:"right", color: received >= total ? "#15803D" : "var(--muted)", fontWeight: received >= total ? 700 : 400 }}>{received}/{total}</td>
-                  <td style={{ padding:"12px 16px", textAlign:"right", fontWeight:700, color:"#1F2937" }}>{fmtVnd(po.TotalAmount)}</td>
+                  <td style={{ padding:"12px 16px", textAlign:"right", fontWeight:700, color:"var(--text)" }}>{fmtVnd(po.TotalAmount)}</td>
                   <td style={{ padding:"12px 16px", color:"var(--muted)" }}>{po.OrderDate}</td>
                   <td style={{ padding:"12px 16px" }}><StatusBadge status={po.Status} /></td>
                   <td style={{ padding:"12px 16px" }}>
@@ -1460,8 +1459,8 @@ const PurchaseOrders = () => {
               <div><Label>ĐƠN GIÁ (VNĐ)</Label><GlassInput type="number" min={0} value={form.UnitPrice||0} onChange={e=>setForm({...form,UnitPrice:e.target.value})} /></div>
             </div>
             <div><Label>NGÀY ĐẶT</Label><GlassInput type="date" value={form.OrderDate||""} onChange={e=>setForm({...form,OrderDate:e.target.value})} /></div>
-            <div style={{ background:"#F8FAFC", border:"1px solid #E2E8F0", borderRadius:10, padding:"10px 14px", fontSize:13, color:"#475569" }}>
-              Tổng tiền: <strong style={{ color:"#1F2937" }}>{fmtVnd((parseInt(form.Quantity,10)||0) * (Number(form.UnitPrice)||0))}</strong>
+            <div style={{ background:"var(--surface-subtle)", border:"1px solid var(--border)", borderRadius:10, padding:"10px 14px", fontSize:13, color:"var(--text-secondary)" }}>
+              Tổng tiền: <strong style={{ color:"var(--text)" }}>{fmtVnd((parseInt(form.Quantity,10)||0) * (Number(form.UnitPrice)||0))}</strong>
             </div>
             <div style={{ display:"flex", gap:10, marginTop:4 }}>
               <button className="btn-primary" onClick={save}>Lưu đơn mua</button>
@@ -1476,7 +1475,7 @@ const PurchaseOrders = () => {
           <div style={{ marginBottom:18 }}>
             <div style={{ background:'#F0FDF4', border:'1px solid #BBF7D0', borderRadius:10, padding:'10px 14px', fontSize:14 }}>
               <div style={{ fontWeight:600 }}>{receiptTarget.POID} · {receiptTarget.SupplierName}</div>
-              <div style={{ color:"#475569", marginTop:4 }}>{receiptTarget.ItemCount ?? (receiptTarget.Items||[]).length} mặt hàng · {fmtVnd(receiptTarget.TotalAmount)}</div>
+              <div style={{ color:"var(--text-secondary)", marginTop:4 }}>{receiptTarget.ItemCount ?? (receiptTarget.Items||[]).length} mặt hàng · {fmtVnd(receiptTarget.TotalAmount)}</div>
             </div>
           </div>
           <div style={{ display:"grid", gap:12 }}>
@@ -1491,7 +1490,7 @@ const PurchaseOrders = () => {
                 {(receiptTarget.Items||[]).map(it => {
                   const remaining = Number(it.Quantity) - Number(it.ReceivedQuantity||0);
                   return (
-                    <div key={it.ProductID} style={{ display:"grid", gridTemplateColumns:"1fr 110px", gap:10, alignItems:"center", background:"#F8FAFC", border:"1px solid #E2E8F0", borderRadius:10, padding:"8px 12px" }}>
+                    <div key={it.ProductID} style={{ display:"grid", gridTemplateColumns:"1fr 110px", gap:10, alignItems:"center", background:"var(--surface-subtle)", border:"1px solid var(--border)", borderRadius:10, padding:"8px 12px" }}>
                       <div>
                         <div style={{ fontWeight:600, fontSize:13 }}>{it.ProductName}</div>
                         <div style={{ fontSize:11, color:"var(--muted)" }}>Đặt {it.Quantity} · đã nhận {it.ReceivedQuantity||0} · còn {Math.max(remaining,0)}</div>
@@ -1614,7 +1613,7 @@ const PurchaseRequisitions = () => {
         <GlassCard style={{ padding:0, overflow:'hidden' }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : data.length === 0 ? (
         <GlassCard style={{ padding:0 }}>
-          <EmptyState icon="🧾" title="Chưa có yêu cầu mua hàng" sub="Tạo yêu cầu, duyệt và chuyển thành đơn mua." action={openAdd} actionLabel="+ Yêu cầu mua" />
+          <EmptyState title="Chưa có yêu cầu mua hàng" sub="Tạo yêu cầu, duyệt và chuyển thành đơn mua." action={openAdd} actionLabel="+ Yêu cầu mua" />
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
@@ -1622,7 +1621,7 @@ const PurchaseRequisitions = () => {
             <SortableHeader view={tv} cols={[{ label:"Mã yêu cầu", sort:"id" }, { label:"Mặt hàng" }, { label:"Tổng SL", sort:"qty", align:"right" }, { label:"Người yêu cầu", sort:"by" }, { label:"Ngày tạo", sort:"date" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
               {tv.rows.map(pr => (
-                <tr key={pr.PRID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                <tr key={pr.PRID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={pr.PRID} />{pr.Reason && <div style={{ fontSize:10, color:"var(--muted)", marginTop:3, maxWidth:160, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }} title={pr.Reason}>{pr.Reason}</div>}</td>
                   <td style={{ padding:"12px 16px", fontWeight:600, maxWidth:260 }}>
                     <div style={{ whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }} title={(pr.Items||[]).map(i=>`${i.ProductName} ×${i.Quantity}`).join(", ")}>
@@ -1690,10 +1689,10 @@ const PurchaseRequisitions = () => {
       {poTarget && (
         <Modal title={`Tạo đơn mua từ ${poTarget.PRID}`} onClose={()=>setPoTarget(null)}>
           <div style={{ display:"grid", gap:14 }}>
-            <div style={{ background:"#F8FAFC", border:"1px solid #E2E8F0", borderRadius:10, padding:"10px 14px", fontSize:13 }}>
+            <div style={{ background:"var(--surface-subtle)", border:"1px solid var(--border)", borderRadius:10, padding:"10px 14px", fontSize:13 }}>
               <div style={{ fontWeight:600, marginBottom:6 }}>{(poTarget.Items||[]).length} dòng hàng sẽ chuyển vào đơn mua</div>
               {(poTarget.Items||[]).map(it => (
-                <div key={it.ProductID} style={{ display:"flex", justifyContent:"space-between", color:"#475569", padding:"2px 0" }}>
+                <div key={it.ProductID} style={{ display:"flex", justifyContent:"space-between", color:"var(--text-secondary)", padding:"2px 0" }}>
                   <span>{it.ProductName}</span>
                   <span>×{it.Quantity} {it.Unit || ""} · {fmtVnd(it.UnitPrice)}</span>
                 </div>
@@ -1788,7 +1787,7 @@ const Returns = ({ role }) => {
             <SortableHeader view={tv} cols={[{ label:"Mã trả", sort:"id" }, { label:"Đơn gốc", sort:"order" }, { label:"Khách hàng", sort:"cust" }, { label:"Sản phẩm", sort:"prod" }, { label:"SL", sort:"qty", align:"right" }, { label:"Lý do", sort:"reason" }, { label:"Hoàn tiền", sort:"refund", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
               {tv.rows.map(r => (
-                <tr key={r.ReturnID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                <tr key={r.ReturnID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={r.ReturnID} /></td>
                   <td style={{ padding:"12px 16px", color:"var(--muted)" }}>{r.OriginalOrderID}</td>
                   <td style={{ padding:"12px 16px", fontWeight:600 }}>{r.CustomerName || r.CustomerID}</td>
@@ -1837,8 +1836,8 @@ const Returns = ({ role }) => {
           <div style={{ display:"grid", gap:14 }}>
             <div style={{ background:"#F0FDF4", border:"1px solid #BBF7D0", borderRadius:10, padding:"10px 14px", fontSize:13 }}>
               <div style={{ fontWeight:600 }}>{receiveTarget.ProductName} × {receiveTarget.Quantity} {receiveTarget.Unit || ""}</div>
-              <div style={{ color:"#475569", marginTop:4 }}>Từ đơn {receiveTarget.OriginalOrderID} · {receiveTarget.CustomerName || receiveTarget.CustomerID}</div>
-              <div style={{ color:"#475569", marginTop:2 }}>Hoàn tiền ghi nhận: {fmtVnd(receiveTarget.RefundAmount)}</div>
+              <div style={{ color:"var(--text-secondary)", marginTop:4 }}>Từ đơn {receiveTarget.OriginalOrderID} · {receiveTarget.CustomerName || receiveTarget.CustomerID}</div>
+              <div style={{ color:"var(--text-secondary)", marginTop:2 }}>Hoàn tiền ghi nhận: {fmtVnd(receiveTarget.RefundAmount)}</div>
             </div>
             <div><Label>KHO NHẬN HÀNG TRẢ</Label>
               <GlassSelect value={receiveWarehouse} onChange={e=>setReceiveWarehouse(e.target.value)} style={{width:"100%"}}>
@@ -1939,7 +1938,7 @@ const Stocktake = () => {
         <GlassCard style={{ padding:0, overflow:'hidden' }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : data.length === 0 ? (
         <GlassCard style={{ padding:0 }}>
-          <EmptyState icon="🧮" title="Chưa có phiên kiểm kê" sub="Tạo phiên kiểm kê để đối chiếu tồn kho thực tế." action={openCreate} actionLabel="+ Phiên kiểm kê" />
+          <EmptyState title="Chưa có phiên kiểm kê" sub="Tạo phiên kiểm kê để đối chiếu tồn kho thực tế." action={openCreate} actionLabel="+ Phiên kiểm kê" />
         </GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
@@ -1947,7 +1946,7 @@ const Stocktake = () => {
             <SortableHeader view={tv} cols={[{ label:"Mã phiên", sort:"id" }, { label:"Kho", sort:"wh" }, { label:"Số sản phẩm", sort:"items", align:"right" }, { label:"Người tạo", sort:"by" }, { label:"Ngày tạo", sort:"date" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
               {tv.rows.map(s => (
-                <tr key={s.SessionID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                <tr key={s.SessionID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                   <td style={{ padding:"12px 16px" }}><IdBadge id={s.SessionID} /></td>
                   <td style={{ padding:"12px 16px", fontWeight:600 }}>{s.WarehouseName}</td>
                   <td style={{ padding:"12px 16px", textAlign:"right" }}>{s.ItemCount}</td>
@@ -1991,11 +1990,11 @@ const Stocktake = () => {
             <StatusBadge status={detail.Status} />
             <span style={{ fontSize:12, color:"var(--muted)" }}>{detail.items.length} sản phẩm</span>
           </div>
-          <div style={{ maxHeight:"50vh", overflowY:"auto", border:"1px solid #E5E7EB", borderRadius:10 }}>
+          <div style={{ maxHeight:"50vh", overflowY:"auto", border:"1px solid var(--border)", borderRadius:10 }}>
             <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
               <thead style={{ position:"sticky", top:0 }}>
-                <tr style={{ background:"#F9FAFB" }}>
-                  {["Sản phẩm","Tồn hệ thống","Thực tế","Chênh lệch"].map(h=><th key={h} style={{ padding:"10px 14px", textAlign:"left", fontSize:11, color:"#6B7280", fontWeight:600, letterSpacing:0.5 }}>{h.toUpperCase()}</th>)}
+                <tr style={{ background:"var(--surface-subtle)" }}>
+                  {["Sản phẩm","Tồn hệ thống","Thực tế","Chênh lệch"].map(h=><th key={h} style={{ padding:"10px 14px", textAlign:"left", fontSize:11, color:"var(--text-muted)", fontWeight:600, letterSpacing:0.5 }}>{h.toUpperCase()}</th>)}
                 </tr>
               </thead>
               <tbody>
@@ -2003,7 +2002,7 @@ const Stocktake = () => {
                   const diff = it.ActualQuantity === "" || it.ActualQuantity == null ? null : Number(it.ActualQuantity) - Number(it.SystemQuantity);
                   const done = detail.Status === "Completed";
                   return (
-                    <tr key={it.ProductID} style={{ borderTop:"1px solid #F3F4F6" }}>
+                    <tr key={it.ProductID} style={{ borderTop:"1px solid var(--border)" }}>
                       <td style={{ padding:"10px 14px", fontWeight:600 }}>{it.ProductName}</td>
                       <td style={{ padding:"10px 14px" }}>{it.SystemQuantity} {it.Unit || ""}</td>
                       <td style={{ padding:"10px 14px" }}>
@@ -2017,7 +2016,7 @@ const Stocktake = () => {
                           />
                         )}
                       </td>
-                      <td style={{ padding:"10px 14px", fontWeight:600, color: diff == null ? "#6B7280" : diff === 0 ? "#166534" : diff > 0 ? "#1D4ED8" : "#B91C1C" }}>
+                      <td style={{ padding:"10px 14px", fontWeight:600, color: diff == null ? "var(--text-muted)" : diff === 0 ? "#166534" : diff > 0 ? "#1D4ED8" : "#B91C1C" }}>
                         {diff == null ? "—" : diff > 0 ? `+${diff}` : diff}
                       </td>
                     </tr>
@@ -2106,7 +2105,7 @@ const Ledger = () => {
       {loading ? (
         <GlassCard style={{ padding:0, overflow:'hidden' }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : data.length === 0 ? (
-        <GlassCard style={{ padding:0 }}><EmptyState icon="📚" title="Chưa có giao dịch kho" sub="Giao dịch phát sinh khi nhập hàng, bán hàng, trả hàng, kiểm kê." /></GlassCard>
+        <GlassCard style={{ padding:0 }}><EmptyState title="Chưa có giao dịch kho" sub="Giao dịch phát sinh khi nhập hàng, bán hàng, trả hàng, kiểm kê." /></GlassCard>
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
           <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
@@ -2115,7 +2114,7 @@ const Ledger = () => {
               {tv.rows.map(t => {
                 const change = Number(t.QuantityChange);
                 return (
-                  <tr key={t.TransactionID} className="trow" style={{ borderBottom:"1px solid #F3F4F6" }}>
+                  <tr key={t.TransactionID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
                     <td style={{ padding:"10px 16px", color:"var(--muted)", whiteSpace:"nowrap" }}>{String(t.CreatedAt || "").replace("T"," ").slice(0,16)}</td>
                     <td style={{ padding:"10px 16px" }}>{TXN_VI[t.TransactionType] || t.TransactionType}</td>
                     <td style={{ padding:"10px 16px", fontWeight:600 }}>{t.ProductName || t.ProductID}</td>
@@ -2236,13 +2235,13 @@ const Organizations = () => {
       <PageHeader crumb="TỔ CHỨC" title="Tổ chức khách hàng" sub={`${data.length} pháp nhân kinh doanh`}
         action={<button className="btn-primary" onClick={openAdd}>+ Thêm tổ chức</button>} />
       <GlassCard style={{ marginBottom: 16, padding: 16 }}>
-        <GlassInput placeholder="🔍  Tìm theo tên, mã tổ chức hoặc MST..." value={search} onChange={e=>setSearch(e.target.value)} />
+        <GlassInput placeholder="Tìm theo tên, mã tổ chức hoặc MST..." value={search} onChange={e=>setSearch(e.target.value)} />
       </GlassCard>
       {loading ? (
         <GlassCard style={{ padding: 0, overflow: 'hidden' }}><table style={{ width: '100%', borderCollapse: 'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : filtered.length === 0 ? (
         <GlassCard style={{ padding: 0 }}>
-          <EmptyState icon="🏢" title={search ? 'Không có tổ chức nào khớp' : 'Chưa có tổ chức khách hàng'}
+          <EmptyState title={search ? 'Không có tổ chức nào khớp' : 'Chưa có tổ chức khách hàng'}
             sub={search ? 'Thử từ khóa khác.' : 'Tạo pháp nhân khách hàng để bắt đầu nhận yêu cầu mua.'}
             action={search ? null : openAdd} actionLabel="+ Thêm tổ chức" />
         </GlassCard>
@@ -2253,7 +2252,7 @@ const Organizations = () => {
               <SortableHeader view={tv} cols={[{ label:"Mã", sort:"id" }, { label:"Doanh nghiệp", sort:"name" }, { label:"MST", sort:"tax" }, { label:"Loại", sort:"type" }, { label:"Liên hệ" }, { label:"Thành viên", sort:"members", align:"right" }, { label:"CPR", sort:"cpr", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
               <tbody>
                 {tv.rows.map(o => (
-                  <tr key={o.OrganizationID} className="trow" style={{ borderBottom: "1px solid #F3F4F6" }}>
+                  <tr key={o.OrganizationID} className="trow" style={{ borderBottom: "1px solid var(--border)" }}>
                     <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}><IdBadge id={o.OrganizationID} /></td>
                     <td style={{ padding: "12px 16px", fontWeight: 600, whiteSpace: "nowrap" }}>{o.OrganizationName}</td>
                     <td style={{ padding: "12px 16px", color: "var(--muted)", whiteSpace: "nowrap" }}>{o.TaxCode || "—"}</td>
@@ -2369,7 +2368,7 @@ const CustomerRequests = () => {
       <GlassCard style={{ marginBottom: 16, padding: 16 }}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
           <div style={{ flex: "1 1 260px" }}>
-            <GlassInput placeholder="🔍  Tìm mã yêu cầu, doanh nghiệp, người tạo..." value={search} onChange={e=>setSearch(e.target.value)} />
+            <GlassInput placeholder="Tìm mã yêu cầu, doanh nghiệp, người tạo..." value={search} onChange={e=>setSearch(e.target.value)} />
           </div>
           <div style={{ flex: "0 0 200px" }}>
             <GlassSelect value={status} onChange={e=>setStatus(e.target.value)} style={{ width: "100%" }}>
@@ -2383,7 +2382,7 @@ const CustomerRequests = () => {
         <GlassCard style={{ padding: 0, overflow: 'hidden' }}><table style={{ width: '100%', borderCollapse: 'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : filtered.length === 0 ? (
         <GlassCard style={{ padding: 0 }}>
-          <EmptyState icon="🧾" title="Chưa có yêu cầu mua" sub="Yêu cầu do khách hàng doanh nghiệp gửi từ cổng B2B sẽ xuất hiện tại đây." />
+          <EmptyState title="Chưa có yêu cầu mua" sub="Yêu cầu do khách hàng doanh nghiệp gửi từ cổng B2B sẽ xuất hiện tại đây." />
         </GlassCard>
       ) : (
         <GlassCard style={{ padding: 0, overflow: "hidden" }}>
@@ -2392,7 +2391,7 @@ const CustomerRequests = () => {
               <SortableHeader view={tv} cols={[{ label:"Mã CPR", sort:"id" }, { label:"Ngày", sort:"date" }, { label:"Doanh nghiệp", sort:"org" }, { label:"Người tạo", sort:"by" }, { label:"Dòng hàng", sort:"items", align:"right" }, { label:"Giá trị dự kiến", sort:"total", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
               <tbody>
                 {tv.rows.map(r => (
-                  <tr key={r.CPRID} className="trow" style={{ borderBottom: "1px solid #F3F4F6" }}>
+                  <tr key={r.CPRID} className="trow" style={{ borderBottom: "1px solid var(--border)" }}>
                     <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}><IdBadge id={r.CPRID} /></td>
                     <td style={{ padding: "12px 16px", color: "var(--muted)", whiteSpace: "nowrap" }}>{String(r.CreatedAt || "").slice(0, 10)}</td>
                     <td style={{ padding: "12px 16px", fontWeight: 600, whiteSpace: "nowrap" }}>{r.OrganizationName}</td>
@@ -2414,25 +2413,25 @@ const CustomerRequests = () => {
       {detail && (
         <Modal title={`Yêu cầu mua · ${detail.CPRID}`} onClose={()=>setDetail(null)} wide>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-            <div style={{ background: "#F9FAFB", border: "1px solid #E5E7EB", borderRadius: 10, padding: "14px 16px" }}>
+            <div style={{ background: "var(--surface-subtle)", border: "1px solid var(--border)", borderRadius: 10, padding: "14px 16px" }}>
               <div style={{ fontWeight: 600, marginBottom: 6 }}>{detail.OrganizationName}</div>
               <div style={{ fontSize: 12, color: "var(--muted)" }}>Mã KH: {detail.CustomerID} · {detail.CustomerName || ""}</div>
               <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>Người tạo: {detail.RequestedByName}</div>
               <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>Ngày tạo: {String(detail.CreatedAt || "").slice(0, 16).replace("T", " ")}</div>
             </div>
-            <div style={{ background: "#F9FAFB", border: "1px solid #E5E7EB", borderRadius: 10, padding: "14px 16px" }}>
+            <div style={{ background: "var(--surface-subtle)", border: "1px solid var(--border)", borderRadius: 10, padding: "14px 16px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}><span>Trạng thái</span><StatusBadge status={detail.Status} /></div>
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>Giá trị dự kiến: <b style={{ color: "#1F2937" }}>{fmtVnd(detail.TotalEstimated)}</b></div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>Giá trị dự kiến: <b style={{ color: "var(--text)" }}>{fmtVnd(detail.TotalEstimated)}</b></div>
               {detail.Note && <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>Ghi chú: {detail.Note}</div>}
               {detail.RejectReason && <div style={{ fontSize: 12, color: "#B91C1C", marginTop: 4 }}>Lý do từ chối: {detail.RejectReason}</div>}
             </div>
           </div>
-          <div style={{ overflowX: "auto", border: "1px solid #E5E7EB", borderRadius: 10, marginBottom: 16 }}>
+          <div style={{ overflowX: "auto", border: "1px solid var(--border)", borderRadius: 10, marginBottom: 16 }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <TableHeader cols={["Dòng","Mã hàng","Sản phẩm","ĐVT","Số lượng","Đơn giá","Thành tiền"]} />
               <tbody>
                 {(detail.Items || []).map(i => (
-                  <tr key={i.LineNo} style={{ borderBottom: "1px solid #F3F4F6" }}>
+                  <tr key={i.LineNo} style={{ borderBottom: "1px solid var(--border)" }}>
                     <td style={{ padding: "10px 16px", color: "var(--muted)" }}>{i.LineNo}</td>
                     <td style={{ padding: "10px 16px", whiteSpace: "nowrap" }}><IdBadge id={i.ProductID} /></td>
                     <td style={{ padding: "10px 16px", fontWeight: 600 }}>{i.ProductName}</td>
@@ -2462,7 +2461,7 @@ const CustomerRequests = () => {
               {detail.Status === "Converted" && <span style={{ fontSize: 13, color: "var(--muted)" }}>Đã chuyển thành đơn bán: {(detail.ConvertedOrders || []).map(o => o.OrderID).join(", ") || "—"}</span>}
             </div>
           ) : (
-            <div style={{ background: "#F9FAFB", border: "1px solid #E5E7EB", borderRadius: 10, padding: 16 }}>
+            <div style={{ background: "var(--surface-subtle)", border: "1px solid var(--border)", borderRadius: 10, padding: 16 }}>
               <div style={{ fontSize: 13, marginBottom: 10 }}>Tạo phiếu yêu cầu mua (PR) để bổ sung đúng các mặt hàng còn thiếu của yêu cầu này.</div>
               <div style={{ marginBottom: 12 }}><Label>KHO NHẬN HÀNG</Label>
                 <GlassSelect value={prWarehouse} onChange={e=>setPrWarehouse(e.target.value)} style={{ width: "100%" }}>
