@@ -9,10 +9,12 @@ ADMIN = 'admin'
 ORG_MANAGER = 'org_manager'
 ORG_STAFF = 'org_staff'
 CUSTOMER = 'customer'
+SUPPLIER = 'supplier'
 
-KNOWN_ROLES = frozenset({ADMIN, ORG_MANAGER, ORG_STAFF, CUSTOMER})
+KNOWN_ROLES = frozenset({ADMIN, ORG_MANAGER, ORG_STAFF, CUSTOMER, SUPPLIER})
 
-_EVERYONE = KNOWN_ROLES
+# Liệt kê tường minh: nhà cung cấp là người ngoài, không được hưởng nhóm này
+_EVERYONE = frozenset({ADMIN, ORG_MANAGER, ORG_STAFF, CUSTOMER})
 _ORG = frozenset({ORG_MANAGER, ORG_STAFF})
 
 _ADMIN_ONLY = (
@@ -36,10 +38,17 @@ _ADMIN_ONLY = (
     'get_stocktake_sessions', 'create_stocktake_session', 'get_stocktake_session',
     'update_stocktake_items', 'complete_stocktake_session',
     'get_dashboard_summary',
+    'get_po_supplier_responses', 'decide_po_date_proposal',
+)
+
+_SIGNED_IN = ('auth_me', 'auth_logout', 'auth_change_password')
+
+_SUPPLIER_ONLY = (
+    'supplier_me', 'supplier_list_purchase_orders', 'supplier_get_purchase_order',
+    'supplier_respond_purchase_order', 'supplier_propose_date',
 )
 
 _FOR_EVERYONE = (
-    'auth_me', 'auth_logout', 'auth_change_password',
     'get_products', 'get_inventory',
     'get_customer_purchase_requests', 'get_customer_purchase_request',
     'update_customer_purchase_request_status',
@@ -50,6 +59,8 @@ _FOR_EVERYONE = (
 ENDPOINT_ROLES = {
     **{name: frozenset({ADMIN}) for name in _ADMIN_ONLY},
     **{name: _EVERYONE for name in _FOR_EVERYONE},
+    **{name: KNOWN_ROLES for name in _SIGNED_IN},
+    **{name: frozenset({SUPPLIER}) for name in _SUPPLIER_ONLY},
     'get_my_organization': _ORG,
     'get_org_members': _ORG,
     'get_org_dashboard': _ORG,

@@ -262,8 +262,10 @@ def _load_account_row(username):
             SELECT u.role_code AS Role, u.status AS Status,
                    IF(u.role_code IN ('org_manager','org_staff'), c.code, NULL) AS OrganizationID,
                    c.code AS CustomerID, u.password_changed_at AS PasswordChangedAt,
-                   IF(c.deleted_at IS NULL, c.status, 'Inactive') AS OrgStatus
+                   IF(c.deleted_at IS NULL, c.status, 'Inactive') AS OrgStatus,
+                   s.code AS SupplierID, IF(s.deleted_at IS NULL, s.status, 'Inactive') AS SupplierStatus
             FROM app_user u LEFT JOIN customer c ON c.id = u.customer_id
+                 LEFT JOIN supplier s ON s.id = u.supplier_id
             WHERE u.username=%s AND u.deleted_at IS NULL
         """, (username,))
         row = cursor.fetchone()
@@ -313,6 +315,11 @@ def check_account_session(claims):
             return deny("Phiên đăng nhập đã lỗi thời. Vui lòng đăng nhập lại")
         if (row.get("OrgStatus") or "Active") != "Active":
             return deny("Khách hàng đã ngừng hoạt động", 403)
+    if token_role == "supplier":
+        if not row.get("SupplierID") or row.get("SupplierID") != claims.get("supplier_id"):
+            return deny("Phiên đăng nhập đã lỗi thời. Vui lòng đăng nhập lại")
+        if row.get("SupplierStatus") != "Active":
+            return deny("Nhà cung cấp đã ngừng hoạt động", 403)
     changed = row.get("PasswordChangedAt")
     iat = _jwt_iat_naive_utc(claims)
     if changed and iat is not None and iat < changed:
@@ -720,8 +727,11 @@ def auth_login():
                    u.role_code AS Role, u.full_name AS FullName, u.status AS UStatus,
                    u.account_type AS AccountType,
                    c.code AS CustomerCode, c.name AS CustomerName,
-                   IF(c.deleted_at IS NULL, c.status, 'Inactive') AS CustomerStatus
+                   IF(c.deleted_at IS NULL, c.status, 'Inactive') AS CustomerStatus,
+                   s.code AS SupplierCode, s.name AS SupplierName,
+                   IF(s.deleted_at IS NULL, s.status, 'Inactive') AS SupplierStatus
             FROM app_user u LEFT JOIN customer c ON c.id = u.customer_id
+                 LEFT JOIN supplier s ON s.id = u.supplier_id
             WHERE u.username=%s AND u.deleted_at IS NULL
         """, (username,))
         u = cursor.fetchone()
@@ -749,6 +759,11 @@ def auth_login():
             audit_standalone('LOGIN_BLOCKED', entity_type='user', entity_id=username[:40],
                              detail='Khách hàng ngừng hoạt động', success=False, actor=username, role=u.get('Role'))
             return jsonify({'error': 'Tài khoản khách hàng đã ngừng hoạt động', 'code': 403}), 403
+        is_supplier = u['Role'] == 'supplier'
+        if is_supplier and (not u.get('SupplierCode') or u.get('SupplierStatus') != 'Active'):
+            audit_standalone('LOGIN_BLOCKED', entity_type='user', entity_id=username[:40],
+                             detail='Nhà cung cấp ngừng hoạt động', success=False, actor=username, role=u.get('Role'))
+            return jsonify({'error': 'Nhà cung cấp đã ngừng hoạt động', 'code': 403}), 403
         _rehash_if_needed(u['UserID'], password, u['PasswordHash'])
         is_org_role = u['Role'] in ORG_ROLES
         customer_code = u.get('CustomerCode')
@@ -771,6 +786,7 @@ def auth_login():
                 'role': u['Role'],
                 'customer_id': customer_code,
                 'organization_id': organization_id,
+                'supplier_id': u.get('SupplierCode') if is_supplier else None,
                 'full_name': u.get('FullName'),
             }
         )
@@ -781,6 +797,8 @@ def auth_login():
             'organization_id': organization_id,
             'full_name': u.get('FullName'),
             'organization': org,
+            'supplier_id': u.get('SupplierCode') if is_supplier else None,
+            'supplier_name': u.get('SupplierName') if is_supplier else None,
         })
     finally:
         conn.close()
@@ -800,8 +818,10 @@ def auth_me():
                    u.full_name AS FullName, u.position_title AS Position, u.email AS Email,
                    {USER_STATUS_SQL} AS Status, u.created_at AS CreatedAt,
                    c.code AS OrganizationCode, c.name AS OrganizationName, c.tax_code AS TaxCode,
-                   c.representative_name AS Representative, c.status AS OrganizationStatus
+                   c.representative_name AS Representative, c.status AS OrganizationStatus,
+                   s.code AS SupplierID, s.name AS SupplierName
             FROM app_user u LEFT JOIN customer c ON c.id = u.customer_id
+                 LEFT JOIN supplier s ON s.id = u.supplier_id
             WHERE u.username=%s AND u.deleted_at IS NULL
         """, (claims.get('sub'),))
         profile = cursor.fetchone()
@@ -1008,8 +1028,10 @@ def admin_list_users():
         cursor.execute(f"""
             SELECT u.id AS UserID, u.username AS Username, u.role_code AS Role, u.full_name AS FullName,
                    u.position_title AS Position, u.email AS Email, {USER_STATUS_SQL} AS Status,
-                   c.code AS CustomerID, c.name AS CustomerName, u.created_at AS CreatedAt
+                   c.code AS CustomerID, c.name AS CustomerName, u.created_at AS CreatedAt,
+                   s.code AS SupplierID, s.name AS SupplierName
             FROM app_user u LEFT JOIN customer c ON c.id = u.customer_id
+                 LEFT JOIN supplier s ON s.id = u.supplier_id
             WHERE {' AND '.join(where)} ORDER BY u.id
         """, tuple(params))
         return jsonify(json_safe(cursor.fetchall()))
@@ -1025,7 +1047,7 @@ def admin_create_user():
     if err: return err
     clean, err_msg = extract_whitelisted_fields(
         request.get_json(silent=True) or {},
-        {'Username', 'Password', 'FullName', 'Role', 'CustomerID', 'Position', 'Email'})
+        {'Username', 'Password', 'FullName', 'Role', 'CustomerID', 'SupplierID', 'Position', 'Email'})
     if err_msg:
         return jsonify({'error': err_msg, 'code': 400}), 400
     username = str(clean.get('Username') or '').strip()
@@ -1033,14 +1055,16 @@ def admin_create_user():
     full_name = str(clean.get('FullName') or '').strip()
     role = clean.get('Role')
     customer_code = str(clean.get('CustomerID') or '').strip()
+    supplier_code = str(clean.get('SupplierID') or '').strip()
     if not username or not password or not full_name or not role:
         return jsonify({'error': 'Thiếu Username, Password, FullName hoặc Role', 'code': 400}), 400
     if not re.fullmatch(USERNAME_RE, username):
         return jsonify({'error': 'Username chỉ gồm chữ, số, ., _, - (3-50 ký tự)', 'code': 400}), 400
-    if role not in ('admin',) + ORG_ALL_ROLES:
-        return jsonify({'error': 'Role không hợp lệ (admin/org_manager/org_staff/customer)', 'code': 400}), 400
-    if (role == 'admin') == bool(customer_code):
-        return jsonify({'error': 'Tài khoản admin không gắn CustomerID; vai trò khác bắt buộc có CustomerID',
+    if role not in ('admin', 'supplier') + ORG_ALL_ROLES:
+        return jsonify({'error': 'Role không hợp lệ (admin/org_manager/org_staff/customer/supplier)',
+                        'code': 400}), 400
+    if bool(customer_code) != (role in ORG_ALL_ROLES) or bool(supplier_code) != (role == 'supplier'):
+        return jsonify({'error': 'Vai trò khách hàng cần CustomerID, nhà cung cấp cần SupplierID, admin không gắn mã nào',
                         'code': 400}), 400
     policy_err = validate_new_password(password, username=username)
     if policy_err:
@@ -1073,18 +1097,30 @@ def admin_create_user():
                     conn.rollback()
                     return jsonify({'error': 'Khách hàng này đã có tài khoản', 'code': 409}), 409
             customer_pk = cust['id']
+        supplier_pk = None
+        if supplier_code:
+            cursor.execute("SELECT id, status, deleted_at FROM supplier WHERE code=%s FOR UPDATE", (supplier_code,))
+            sup = cursor.fetchone()
+            if not sup or sup.get('deleted_at'):
+                conn.rollback()
+                return jsonify({'error': 'Không tìm thấy nhà cung cấp', 'code': 404}), 404
+            if sup['status'] != 'Active':
+                conn.rollback()
+                return jsonify({'error': 'Nhà cung cấp đã ngừng hoạt động', 'code': 409}), 409
+            supplier_pk = sup['id']
         cursor.execute("SELECT 1 FROM app_user WHERE username=%s", (username,))
         if cursor.fetchone():
             conn.rollback()
             return jsonify({'error': 'Username đã tồn tại', 'code': 409}), 409
         cursor.execute("""
-            INSERT INTO app_user (username, password_hash, account_type, role_code, customer_id,
+            INSERT INTO app_user (username, password_hash, account_type, role_code, customer_id, supplier_id,
                                   full_name, position_title, email, status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Active')
-        """, (username, hash_password(password), 'internal' if role == 'admin' else 'customer', role,
-              customer_pk, full_name, clean.get('Position'), clean.get('Email')))
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'Active')
+        """, (username, hash_password(password),
+              {'admin': 'internal', 'supplier': 'supplier'}.get(role, 'customer'), role,
+              customer_pk, supplier_pk, full_name, clean.get('Position'), clean.get('Email')))
         audit(cursor, 'USER_CREATED', entity_type='user', entity_id=username[:40], to_status='Active',
-              detail=f'Role={role} Customer={customer_code or "-"}')
+              detail=f'Role={role} Customer={customer_code or "-"} Supplier={supplier_code or "-"}')
         conn.commit()
         return jsonify({'message': 'Đã tạo tài khoản', 'Username': username, 'Role': role}), 201
     except Exception:
@@ -3662,6 +3698,10 @@ def get_purchase_orders():
     states = {}
     for r in cursor.fetchall():
         states[(r['po_code'], r['line_no'])] = supply.po_line_state(r, today)
+    cursor.execute("SELECT DISTINCT po.code AS POID, po.id AS PoPk FROM po_supplier_response r "
+                   "JOIN purchase_order po ON po.id = r.po_id")
+    answered = {r['POID']: r['PoPk'] for r in cursor.fetchall()}
+    responses = po_responses(cursor, list(answered.values()))
     for row in data:
         cursor.execute("""
             SELECT i.line_no AS LineNo, p.sku AS ProductID, i.quantity AS Quantity, i.unit_price AS UnitPrice,
@@ -3689,6 +3729,9 @@ def get_purchase_orders():
         closure = closures.get(row['POID'])
         row['ClosedShort'] = bool(closure)
         row['CloseReason'] = closure['reason'] if closure else None
+        answers = responses.get(answered.get(row['POID']), [])
+        row['SupplierConfirmation'] = confirmation_of(answers)
+        row['PendingProposals'] = sum(1 for r in answers if is_pending_proposal(r))
     cursor.close(); conn.close()
     return jsonify(json_safe(data))
 
@@ -4269,6 +4312,39 @@ def locked_po(cursor, poid):
     return po
 
 
+def apply_po_expected_date(cursor, po, poid, new_date, reason, line_no, user_id):
+    """Đổi ngày các dòng còn chờ của PO đã khóa: ghi lịch sử rồi tính lại lời hứa.
+    Trả (các dòng đã đổi, lời hứa bị ảnh hưởng)."""
+    if po['status'] not in ('Draft', 'Ordered', 'Partially_Received') or int(po['closed'] or 0):
+        raise ApiError(f'Không thể đổi ngày của đơn ở trạng thái {po["status"]}', 409)
+    if new_date and new_date < po['order_date'].isoformat():
+        raise ApiError('ExpectedDate không được trước OrderDate', 400)
+    product_ids = lock_po_products(cursor, po['id'])
+    cursor.execute(supply.PO_LINE_SQL + " WHERE i.po_id=%s", (po['id'],))
+    lines = [l for l in cursor.fetchall() if int(l['quantity']) > int(l['received'])
+             and (line_no is None or l['line_no'] == line_no)]
+    if not lines:
+        raise ApiError('Không có dòng PO nào còn chờ nhận khớp yêu cầu', 409)
+    changed = []
+    for line in lines:
+        old = supply.effective_date(line)
+        if (old.isoformat() if old else None) == new_date:
+            continue
+        cursor.execute("""
+            INSERT INTO po_expected_date_history (po_item_id, old_date, new_date, reason, changed_by_user_id)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (line['po_item_id'], old, new_date, reason, user_id))
+        cursor.execute("UPDATE purchase_order_item SET expected_date=%s WHERE id=%s",
+                       (new_date, line['po_item_id']))
+        changed.append(line['line_no'])
+    affected = []
+    if changed:
+        affected = supply.recompute(cursor, product_ids, f'PO {poid} đổi ngày dự kiến: {reason}', user_id)
+        audit(cursor, 'PO_DATE_CHANGED', entity_type='po', entity_id=poid,
+              detail=f'Lines={changed} NewDate={new_date} Reason={reason}'[:255])
+    return changed, affected
+
+
 @app.route('/api/purchase-orders/<poid>/expected-date', methods=['PATCH'])
 @limiter.limit("20 per minute")
 def update_po_expected_date(poid):
@@ -4289,34 +4365,8 @@ def update_po_expected_date(poid):
         except ValueError as e:
             raise ApiError(str(e), 400)
         po = locked_po(cursor, poid)
-        if po['status'] not in ('Draft', 'Ordered', 'Partially_Received'):
-            raise ApiError(f'Không thể đổi ngày của đơn ở trạng thái {po["status"]}', 409)
-        if new_date and new_date < po['order_date'].isoformat():
-            raise ApiError('ExpectedDate không được trước OrderDate', 400)
-        product_ids = lock_po_products(cursor, po['id'])
-        cursor.execute(supply.PO_LINE_SQL + " WHERE i.po_id=%s", (po['id'],))
-        lines = [l for l in cursor.fetchall() if int(l['quantity']) > int(l['received'])
-                 and (line_no is None or l['line_no'] == line_no)]
-        if not lines:
-            raise ApiError('Không có dòng PO nào còn chờ nhận khớp yêu cầu', 409)
-        user_id = user_id_by_username(cursor, current_identity())
-        changed = []
-        for line in lines:
-            old = supply.effective_date(line)
-            if (old.isoformat() if old else None) == new_date:
-                continue
-            cursor.execute("""
-                INSERT INTO po_expected_date_history (po_item_id, old_date, new_date, reason, changed_by_user_id)
-                VALUES (%s, %s, %s, %s, %s)
-            """, (line['po_item_id'], old, new_date, reason, user_id))
-            cursor.execute("UPDATE purchase_order_item SET expected_date=%s WHERE id=%s",
-                           (new_date, line['po_item_id']))
-            changed.append(line['line_no'])
-        affected = []
-        if changed:
-            affected = supply.recompute(cursor, product_ids, f'PO {poid} đổi ngày dự kiến: {reason}', user_id)
-            audit(cursor, 'PO_DATE_CHANGED', entity_type='po', entity_id=poid,
-                  detail=f'Lines={changed} NewDate={new_date} Reason={reason}')
+        changed, affected = apply_po_expected_date(cursor, po, poid, new_date, reason, line_no,
+                                                   user_id_by_username(cursor, current_identity()))
         return jsonify({'message': 'Đã cập nhật ngày dự kiến' if changed else 'Ngày dự kiến không đổi',
                         'POID': poid, 'ExpectedDate': new_date, 'ChangedLines': changed,
                         'AffectedPromises': affected})
@@ -4460,6 +4510,282 @@ def get_order_atp(oid):
                         'MeetsRequestedDate': None if not requested else bool(earliest and earliest <= requested),
                         'Lines': lines})
 
+    return run_transaction(work)
+
+
+# ══════════════════════════════════════════════════════
+#  PHASE 3.1: CỔNG NHÀ CUNG CẤP
+#  Mọi truy vấn lọc theo supplier_id lấy từ phiên đăng nhập, không lấy từ tham số của client.
+# ══════════════════════════════════════════════════════
+
+# Nhà cung cấp chỉ thấy đơn đã gửi cho họ (hoặc đã có hàng nhận); đơn chưa gửi là nội bộ
+SUPPLIER_VISIBLE = "(po.sent_at IS NOT NULL OR po.status IN ('Partially_Received','Received'))"
+
+
+def supplier_pk_of_session(cursor):
+    supplier_pk = id_of(cursor, 'supplier', get_jwt().get('supplier_id'))
+    if not supplier_pk:
+        raise ApiError('Forbidden: Không xác định được nhà cung cấp', 403)
+    return supplier_pk
+
+
+def supplier_po(cursor, poid, lock=False):
+    """Đơn mua của đúng nhà cung cấp đang đăng nhập; đơn của người khác trả 404 như không tồn tại."""
+    supplier_pk = supplier_pk_of_session(cursor)
+    cursor.execute(f"""
+        SELECT po.id, po.code, po.status, po.order_date, po.shipping_fee, {PO_STATUS_SQL} AS ApiStatus,
+               w.name AS warehouse_name, w.address AS warehouse_address,
+               (SELECT COUNT(*) FROM purchase_order_closure c WHERE c.po_id = po.id) AS closed
+        FROM purchase_order po LEFT JOIN warehouse w ON w.id = po.warehouse_id
+        WHERE po.code=%s AND po.supplier_id=%s AND {SUPPLIER_VISIBLE}{' FOR UPDATE' if lock else ''}
+    """, (poid, supplier_pk))
+    po = cursor.fetchone()
+    if not po:
+        raise ApiError('Không tìm thấy đơn mua hàng', 404)
+    return po
+
+
+def po_open_for_supplier(po):
+    return po['status'] in ('Ordered', 'Partially_Received') and not int(po['closed'] or 0)
+
+
+def po_responses(cursor, po_pks):
+    """{po_id: [phản hồi theo thời gian]}, kèm quyết định và cờ 'đã bị đề xuất mới thay'."""
+    if not po_pks:
+        return {}
+    marks = ','.join(['%s'] * len(po_pks))
+    cursor.execute(f"""
+        SELECT r.id, r.po_id, r.kind, r.line_no, r.proposed_date, r.note, r.created_at, u.username,
+               d.decision, d.reason AS decision_reason, d.decided_at
+        FROM po_supplier_response r
+        LEFT JOIN po_date_proposal_decision d ON d.response_id = r.id
+        LEFT JOIN app_user u ON u.id = r.supplier_user_id
+        WHERE r.po_id IN ({marks}) ORDER BY r.created_at, r.id
+    """, tuple(po_pks))
+    grouped = {}
+    for r in cursor.fetchall():
+        rows = grouped.setdefault(r['po_id'], [])
+        if r['kind'] == 'PROPOSE_DATE':     # đề xuất mới thay đề xuất cũ cùng phạm vi dòng
+            for old in rows:
+                if old['kind'] == 'PROPOSE_DATE' and (
+                        r['line_no'] is None or old['line_no'] is None or old['line_no'] == r['line_no']):
+                    old['superseded'] = True
+        rows.append(dict(r, superseded=False))
+    return grouped
+
+
+def confirmation_of(responses):
+    answers = [r['kind'] for r in responses if r['kind'] in ('CONFIRM', 'REJECT')]
+    return {'CONFIRM': 'Confirmed', 'REJECT': 'Rejected'}[answers[-1]] if answers else 'Unconfirmed'
+
+
+def is_pending_proposal(r):
+    return r['kind'] == 'PROPOSE_DATE' and not r['decision'] and not r['superseded']
+
+
+def response_view(r):
+    return {'ResponseID': r['id'], 'Kind': r['kind'], 'LineNo': r['line_no'], 'ProposedDate': r['proposed_date'],
+            'Note': r['note'], 'CreatedAt': r['created_at'], 'By': r['username'], 'Decision': r['decision'],
+            'DecisionReason': r['decision_reason'], 'DecidedAt': r['decided_at'],
+            'Superseded': r['superseded'], 'Pending': is_pending_proposal(r)}
+
+
+def supplier_po_view(cursor, po, responses):
+    today = date.today()
+    cursor.execute(supply.PO_LINE_SQL + " WHERE i.po_id=%s", (po['id'],))
+    due = {l['line_no']: supply.po_line_state(l, today)[1] for l in cursor.fetchall()}
+    cursor.execute("""
+        SELECT i.line_no AS LineNo, p.sku AS ProductID, p.name AS ProductName, u.code AS Unit,
+               i.quantity AS Quantity, i.unit_price AS UnitPrice, i.vat_rate AS VatRate,
+               i.line_net AS LineTotal, i.vat_amount AS VatAmount, r.received_qty AS ReceivedQuantity
+        FROM purchase_order_item i
+        JOIN v_po_item_received r ON r.po_item_id = i.id
+        JOIN product p ON p.id = i.product_id
+        JOIN unit_of_measure u ON u.id = p.uom_id
+        WHERE i.po_id=%s ORDER BY i.line_no
+    """, (po['id'],))
+    items = cursor.fetchall()
+    open_dates, all_dates = [], []
+    for item in items:
+        item['ExpectedDate'] = due.get(item['LineNo'])
+        item['ReceivedQuantity'] = int(item['ReceivedQuantity'] or 0)
+        all_dates.append(item['ExpectedDate'])
+        if item['Quantity'] > item['ReceivedQuantity']:
+            open_dates.append(item['ExpectedDate'])
+    dates = open_dates or all_dates
+    return {
+        'POID': po['code'], 'OrderDate': po['order_date'], 'Status': po['ApiStatus'],
+        'ClosedShort': bool(int(po['closed'] or 0)), 'CanRespond': po_open_for_supplier(po),
+        'ExpectedDate': None if not dates or None in dates else max(dates),
+        'WarehouseName': po['warehouse_name'], 'WarehouseAddress': po['warehouse_address'],
+        'ShippingFee': po['shipping_fee'],
+        'TotalAmount': sum(i['LineTotal'] for i in items), 'TaxAmount': sum(i['VatAmount'] for i in items),
+        'Confirmation': confirmation_of(responses), 'Items': items,
+        'Responses': [response_view(r) for r in responses],
+    }
+
+
+@app.route('/api/supplier/me', methods=['GET'])
+@limiter.limit("60 per minute")
+def supplier_me():
+    def work(cursor):
+        cursor.execute("SELECT code AS SupplierID, name AS SupplierName, tax_code AS TaxCode, phone AS Phone, "
+                       "email AS Email, address AS Address FROM supplier WHERE id=%s",
+                       (supplier_pk_of_session(cursor),))
+        return jsonify(json_safe(cursor.fetchone()))
+    return run_transaction(work)
+
+
+@app.route('/api/supplier/purchase-orders', methods=['GET'])
+@limiter.limit("30 per minute")
+def supplier_list_purchase_orders():
+    def work(cursor):
+        cursor.execute(f"""
+            SELECT po.code FROM purchase_order po WHERE po.supplier_id=%s AND {SUPPLIER_VISIBLE}
+            ORDER BY po.order_date DESC, po.id DESC
+        """, (supplier_pk_of_session(cursor),))
+        orders = [supplier_po(cursor, r['code']) for r in cursor.fetchall()]
+        responses = po_responses(cursor, [po['id'] for po in orders])
+        return jsonify(json_safe([supplier_po_view(cursor, po, responses.get(po['id'], [])) for po in orders]))
+    return run_transaction(work)
+
+
+@app.route('/api/supplier/purchase-orders/<poid>', methods=['GET'])
+@limiter.limit("60 per minute")
+def supplier_get_purchase_order(poid):
+    def work(cursor):
+        po = supplier_po(cursor, poid)
+        return jsonify(json_safe(supplier_po_view(cursor, po, po_responses(cursor, [po['id']]).get(po['id'], []))))
+    return run_transaction(work)
+
+
+def add_supplier_response(cursor, po, kind, note, line_no=None, proposed_date=None):
+    cursor.execute("""
+        INSERT INTO po_supplier_response (po_id, kind, line_no, proposed_date, note, supplier_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
+    """, (po['id'], kind, line_no, proposed_date, note, user_id_by_username(cursor, current_identity())))
+    response_id = cursor.lastrowid
+    audit(cursor, f'PO_SUPPLIER_{kind}', entity_type='po', entity_id=po['code'][:40],
+          detail=f'NewDate={proposed_date} Note={note or "-"}'[:255])
+    return response_id
+
+
+@app.route('/api/supplier/purchase-orders/<poid>/respond', methods=['POST'])
+@limiter.limit("20 per minute")
+def supplier_respond_purchase_order(poid):
+    clean, err_msg = extract_whitelisted_fields(request.get_json(silent=True) or {}, {'Action', 'Note'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+    action = clean.get('Action')
+    if action not in ('Confirm', 'Reject'):
+        return jsonify({'error': 'Action phải là Confirm hoặc Reject', 'code': 400}), 400
+    note = str(clean.get('Note') or '').strip()[:255] or None
+    if action == 'Reject' and not note:
+        return jsonify({'error': 'Cần nhập lý do từ chối', 'code': 400}), 400
+
+    def work(cursor):
+        po = supplier_po(cursor, poid, lock=True)
+        if not po_open_for_supplier(po):
+            raise ApiError('Đơn mua này không còn nhận phản hồi', 409)
+        current = confirmation_of(po_responses(cursor, [po['id']]).get(po['id'], []))
+        if current == 'Confirmed':
+            raise ApiError('Đơn đã được xác nhận; liên hệ bên mua nếu cần thay đổi', 409)
+        if action == 'Reject' and (current == 'Rejected' or po['status'] != 'Ordered'):
+            raise ApiError('Không thể từ chối đơn ở trạng thái này', 409)
+        add_supplier_response(cursor, po, action.upper(), note)
+        return jsonify({'message': 'Đã gửi phản hồi', 'POID': poid,
+                        'Confirmation': 'Confirmed' if action == 'Confirm' else 'Rejected'}), 201
+    return run_transaction(work)
+
+
+@app.route('/api/supplier/purchase-orders/<poid>/propose-date', methods=['POST'])
+@limiter.limit("20 per minute")
+def supplier_propose_date(poid):
+    """Chỉ ghi ĐỀ XUẤT: ngày trên đơn, ATP và lời hứa giữ nguyên tới khi quản trị viên duyệt."""
+    clean, err_msg = extract_whitelisted_fields(request.get_json(silent=True) or {},
+                                                {'ProposedDate', 'Reason', 'LineNo'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+
+    def work(cursor):
+        reason = required_reason(clean)
+        po = supplier_po(cursor, poid, lock=True)
+        try:
+            new_date = optional_date(clean.get('ProposedDate'), 'ProposedDate', date.today().isoformat())
+            line_no = parse_int(clean['LineNo']) if clean.get('LineNo') not in (None, '') else None
+        except ValueError as e:
+            raise ApiError(str(e), 400)
+        if not new_date or new_date < po['order_date'].isoformat():
+            raise ApiError('Cần ProposedDate không trước ngày đặt hàng', 400)
+        if not po_open_for_supplier(po):
+            raise ApiError('Đơn mua này không còn nhận đề xuất', 409)
+        cursor.execute(supply.PO_LINE_SQL + " WHERE i.po_id=%s", (po['id'],))
+        if not any(int(l['quantity']) > int(l['received']) and (line_no is None or l['line_no'] == line_no)
+                   for l in cursor.fetchall()):
+            raise ApiError('Không có dòng nào còn chờ giao khớp yêu cầu', 409)
+        for r in po_responses(cursor, [po['id']]).get(po['id'], []):
+            if is_pending_proposal(r) and r['line_no'] == line_no and r['proposed_date'].isoformat() == new_date:
+                raise ApiError('Đề xuất này đang chờ duyệt', 409)
+        response_id = add_supplier_response(cursor, po, 'PROPOSE_DATE', reason, line_no, new_date)
+        return jsonify({'message': 'Đã gửi đề xuất, chờ bên mua duyệt', 'POID': poid,
+                        'ResponseID': response_id}), 201
+    return run_transaction(work)
+
+
+@app.route('/api/purchase-orders/<poid>/supplier-responses', methods=['GET'])
+@limiter.limit("30 per minute")
+def get_po_supplier_responses(poid):
+    err = admin_required()
+    if err: return err
+
+    def work(cursor):
+        po_pk = id_of(cursor, 'purchase_order', poid)
+        if not po_pk:
+            raise ApiError('Không tìm thấy đơn mua hàng', 404)
+        return jsonify(json_safe([response_view(r) for r in po_responses(cursor, [po_pk]).get(po_pk, [])]))
+    return run_transaction(work)
+
+
+@app.route('/api/purchase-orders/<poid>/date-proposals/<int:response_id>/decision', methods=['POST'])
+@limiter.limit("20 per minute")
+def decide_po_date_proposal(poid, response_id):
+    err = admin_required()
+    if err: return err
+    clean, err_msg = extract_whitelisted_fields(request.get_json(silent=True) or {}, {'Decision', 'Reason'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+    decision = clean.get('Decision')
+    if decision not in ('Approve', 'Reject'):
+        return jsonify({'error': 'Decision phải là Approve hoặc Reject', 'code': 400}), 400
+    note = str(clean.get('Reason') or '').strip()[:255] or None
+    if decision == 'Reject' and not note:
+        return jsonify({'error': 'Cần nhập lý do từ chối (nhà cung cấp sẽ thấy)', 'code': 400}), 400
+
+    def work(cursor):
+        po = locked_po(cursor, poid)
+        found = [r for r in po_responses(cursor, [po['id']]).get(po['id'], [])
+                 if r['id'] == response_id and r['kind'] == 'PROPOSE_DATE']
+        if not found:
+            raise ApiError('Không tìm thấy đề xuất của đơn mua này', 404)
+        proposal = found[0]
+        if not is_pending_proposal(proposal):
+            raise ApiError('Đề xuất đã được quyết định hoặc đã bị đề xuất mới thay', 409)
+        user_id = user_id_by_username(cursor, current_identity())
+        changed, affected = [], []
+        if decision == 'Approve':
+            new_date = proposal['proposed_date'].isoformat()
+            if new_date < date.today().isoformat():
+                raise ApiError('Ngày đề xuất đã qua; yêu cầu nhà cung cấp đề xuất lại', 409)
+            changed, affected = apply_po_expected_date(
+                cursor, po, poid, new_date, f'NCC đề xuất: {proposal["note"]}'[:255], proposal['line_no'], user_id)
+        cursor.execute("""
+            INSERT INTO po_date_proposal_decision (response_id, decision, reason, decided_by_user_id)
+            VALUES (%s, %s, %s, %s)
+        """, (response_id, 'Approved' if decision == 'Approve' else 'Rejected', note, user_id))
+        audit(cursor, 'PO_DATE_PROPOSAL_DECIDED', entity_type='po', entity_id=poid,
+              to_status=decision, detail=f'Response={response_id}')
+        return jsonify({'message': 'Đã duyệt đề xuất' if decision == 'Approve' else 'Đã từ chối đề xuất',
+                        'POID': poid, 'ChangedLines': changed, 'AffectedPromises': affected})
     return run_transaction(work)
 
 

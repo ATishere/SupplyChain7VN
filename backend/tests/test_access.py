@@ -1,4 +1,6 @@
 """Phase 3.0: chặn mặc định. Vai trò lạ không gọi được gì; route chưa khai báo không ai gọi được."""
+import re
+
 import bcrypt
 import pytest
 
@@ -6,7 +8,15 @@ import app as app_module
 from conftest import account_row, auth
 
 SESSION_SQL = "u.password_changed_at AS PasswordChangedAt"
-KNOWN_ROLES = ("admin", "org_manager", "org_staff", "customer")
+KNOWN_ROLES = ("admin", "org_manager", "org_staff", "customer", "supplier")
+# Toàn bộ những gì tài khoản nhà cung cấp được gọi; thêm mục vào đây là một quyết định bảo mật
+SUPPLIER_MAY = {
+    ("GET", "/api/auth/me"), ("POST", "/api/auth/logout"), ("POST", "/api/auth/change-password"),
+    ("GET", "/api/supplier/me"), ("GET", "/api/supplier/purchase-orders"),
+    ("GET", "/api/supplier/purchase-orders/X1"),
+    ("POST", "/api/supplier/purchase-orders/X1/respond"),
+    ("POST", "/api/supplier/purchase-orders/X1/propose-date"),
+}
 
 
 def _protected_routes():
@@ -15,14 +25,13 @@ def _protected_routes():
     for rule in app_module.app.url_map.iter_rules():
         if not rule.rule.startswith("/api/") or rule.rule in app_module.PUBLIC_PATHS:
             continue
-        path = rule.rule
-        for arg in rule.arguments:
-            path = path.replace(f"<{arg}>", "X1")
+        path = re.sub(r"<int:[^<>]+>", "1", rule.rule)
+        path = re.sub(r"<[^<>]+>", "X1", path)
         out.extend((m, path) for m in sorted(rule.methods - {"HEAD", "OPTIONS"}))
     return out
 
 
-@pytest.mark.parametrize("role", ["supplier", "auditor", "", "ADMIN"])
+@pytest.mark.parametrize("role", ["vendor", "auditor", "", "ADMIN"])
 def test_unknown_role_is_denied_everywhere(client, fdb, make_token, role):
     """Tài khoản còn hoạt động, token khớp DB, nhưng vai trò không nằm trong danh sách."""
     fdb.when(SESSION_SQL, lambda: [account_row(role=role, customer_id="C1")])
@@ -59,7 +68,7 @@ def test_undeclared_route_is_denied_even_for_admin(client, fdb, make_token, monk
 
 def test_unknown_role_cannot_log_in(client, fdb):
     hashed = bcrypt.hashpw(b"Mat-khau-thu-1", bcrypt.gensalt(4)).decode()
-    fdb.when("FROM app_user u", [{"UserID": 9, "Username": "ncc", "PasswordHash": hashed, "Role": "supplier",
+    fdb.when("FROM app_user u", [{"UserID": 9, "Username": "ncc", "PasswordHash": hashed, "Role": "vendor",
                                   "UStatus": "Active", "AccountType": "supplier", "CustomerCode": None, "CustomerStatus": None,
                                   "FullName": "NCC", "Email": None}])
     r = client.post("/api/auth/login", json={"username": "ncc", "password": "Mat-khau-thu-1"})
@@ -90,3 +99,43 @@ def test_existing_customer_side_roles_still_cannot_reach_internal_data(client, f
     for path in ["/api/products", "/api/inventory", "/api/orders", "/api/returns"]:
         fdb.when("FROM", [])
         assert client.get(path, headers=auth(token)).status_code == 200, path
+
+
+# ── Phase 3.1: tài khoản nhà cung cấp ──────────────────────────────────────
+def _supplier_row(**kw):
+    return account_row(role="supplier", supplier_id=kw.pop("supplier_id", "S1"),
+                       supplier_status=kw.pop("supplier_status", "Active"), **kw)
+
+
+def test_supplier_reaches_only_its_own_endpoints(client, fdb, make_token):
+    fdb.when(SESSION_SQL, lambda: [_supplier_row()])
+    fdb.when("FROM supplier WHERE code", lambda: [{"id": 1}])     # handler tự tra mã nhà cung cấp
+    allowed = set()
+    for method, path in _protected_routes():
+        token = make_token("ncc", "supplier", supplier_id="S1")
+        r = client.open(path, method=method, headers=auth(token), json={})
+        if r.status_code != 403:
+            allowed.add((method, path))
+    assert allowed == SUPPLIER_MAY
+
+
+@pytest.mark.parametrize("role", ["admin", "org_manager", "org_staff", "customer"])
+def test_supplier_endpoints_are_closed_to_other_roles(client, fdb, make_token, role):
+    is_org = role.startswith("org")
+    fdb.when(SESSION_SQL, lambda: [account_row(role=role, org_id="O1" if is_org else None,
+                                               customer_id="O1" if is_org else "C1")])
+    token = make_token("u", role, **({"organization_id": "O1"} if is_org else {"customer_id": "C1"}))
+    assert client.get("/api/supplier/purchase-orders", headers=auth(token)).status_code == 403
+
+
+@pytest.mark.parametrize("row,expected", [
+    ({"status": "Locked"}, 401),
+    ({"supplier_status": "Inactive"}, 403),
+    ({"supplier_status": None}, 403),
+    ({"supplier_id": "S2"}, 401),
+    ({"supplier_id": None}, 401),
+])
+def test_supplier_session_is_checked_on_every_request(client, fdb, make_token, row, expected):
+    fdb.when(SESSION_SQL, [_supplier_row(**row)])
+    token = make_token("ncc", "supplier", supplier_id="S1")
+    assert client.get("/api/supplier/purchase-orders", headers=auth(token)).status_code == expected

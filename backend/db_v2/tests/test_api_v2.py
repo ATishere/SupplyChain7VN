@@ -1140,3 +1140,153 @@ def test_access_default_deny_and_isolation(env):
     assert call(env, "admin", "put", "/api/admin/users/iso.a", json={"Status": "Inactive"}).status_code == 200
     assert call(env, "iso_a", "get", "/api/orders").status_code == 401
     assert login(env, "iso.a", PW1).status_code == 403
+
+
+# ── Phase 3.1: cổng nhà cung cấp ───────────────────────────────────────────
+LEAKS = ("promise", "orderid", "customer", "notes", "prid", "createdby", "requestedby")
+
+
+def _keys(value):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _keys(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _keys(v)
+
+
+def _supplier_setup(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    assert c("post", "/api/suppliers", json={"SupplierID": "S-P2", "SupplierName": "NCC Hai", "ContactNumber": "0922",
+                                             "Location": "HN", "Email": "ncc2@example.test"}).status_code == 201
+    for username, code in (("ncc.mot", "S-T1"), ("ncc.hai", "S-P2")):
+        r = c("post", "/api/admin/users", json={"Username": username, "Password": PW1, "FullName": username,
+                                                "Role": "supplier", "SupplierID": code})
+        assert r.status_code == 201, r.get_json()
+        _as(env, username.replace(".", "_"), username)
+
+
+def _new_po(env, supplier, quantity=5, send=True):
+    r = call(env, "admin", "post", "/api/purchase-orders",
+             json={"SupplierID": supplier, "ProductID": "P-T2", "Quantity": quantity, "UnitPrice": 1000,
+                   "Notes": "ghi chu noi bo"})
+    assert r.status_code == 201, r.get_json()
+    poid = r.get_json()["POID"]
+    if send:
+        assert call(env, "admin", "patch", f"/api/purchase-orders/{poid}/status",
+                    json={"Status": "Sent"}).status_code == 200
+    return poid
+
+
+def test_supplier_account_rules(env):
+    _supplier_setup(env)
+    c = lambda **body: call(env, "admin", "post", "/api/admin/users",
+                            json={"Username": "ncc.sai", "Password": PW1, "FullName": "x", **body})
+    assert c(Role="supplier").status_code == 400
+    assert c(Role="supplier", SupplierID="S-T1", CustomerID="ORG-T1").status_code == 400
+    assert c(Role="admin", SupplierID="S-T1").status_code == 400
+    assert c(Role="org_staff", CustomerID="ORG-T1", SupplierID="S-T1").status_code == 400
+    assert c(Role="supplier", SupplierID="KHONG-CO").status_code == 404
+    me = call(env, "ncc_mot", "get", "/api/supplier/me").get_json()
+    assert me["SupplierID"] == "S-T1" and me["SupplierName"] == "NCC Thử"
+    assert call(env, "ncc_mot", "get", "/api/auth/me").get_json()["SupplierID"] == "S-T1"
+    users = {u["Username"]: u for u in call(env, "admin", "get", "/api/admin/users").get_json()}
+    assert users["ncc.hai"]["SupplierID"] == "S-P2" and users["ncc.hai"]["CustomerID"] is None
+
+
+def test_supplier_sees_only_own_sent_orders(env):
+    mine, theirs = _new_po(env, "S-T1"), _new_po(env, "S-P2")
+    unsent = _new_po(env, "S-T1", send=False)
+    env["state"].update(po_mine=mine, po_theirs=theirs)
+    listed = [p["POID"] for p in call(env, "ncc_mot", "get", "/api/supplier/purchase-orders").get_json()]
+    assert mine in listed and theirs not in listed and unsent not in listed
+    body = call(env, "ncc_mot", "get", f"/api/supplier/purchase-orders/{mine}").get_json()
+    assert body["Items"][0]["Quantity"] == 5 and body["Confirmation"] == "Unconfirmed"
+    assert "ghi chu noi bo" not in str(body)
+    assert [k for k in _keys(body) if any(word in k.lower() for word in LEAKS)] == []
+    for poid in (theirs, unsent, "KHONG-CO"):
+        assert call(env, "ncc_mot", "get", f"/api/supplier/purchase-orders/{poid}").status_code == 404, poid
+        for action, payload in (("respond", {"Action": "Confirm"}),
+                                ("propose-date", {"ProposedDate": "2030-01-01", "Reason": "x"})):
+            r = call(env, "ncc_mot", "post", f"/api/supplier/purchase-orders/{poid}/{action}", json=payload)
+            assert r.status_code == 404, (poid, action)
+    for path in ("/api/purchase-orders", "/api/orders", "/api/products", "/api/inventory", "/api/suppliers"):
+        assert call(env, "ncc_mot", "get", path).status_code == 403, path
+
+
+def test_supplier_confirm_and_reject(env):
+    respond = lambda who, poid, **body: call(env, who, "post", f"/api/supplier/purchase-orders/{poid}/respond", json=body)
+    mine, theirs = env["state"]["po_mine"], env["state"]["po_theirs"]
+    assert respond("ncc_mot", mine, Action="Nhan").status_code == 400
+    assert respond("ncc_mot", mine, Action="Confirm").status_code == 201
+    assert respond("ncc_mot", mine, Action="Confirm").status_code == 409
+    assert respond("ncc_mot", mine, Action="Reject", Note="doi y").status_code == 409
+    assert respond("ncc_hai", theirs, Action="Reject").status_code == 400          # thiếu lý do
+    assert respond("ncc_hai", theirs, Action="Reject", Note="hết hàng").status_code == 201
+    listed = {p["POID"]: p for p in call(env, "admin", "get", "/api/purchase-orders").get_json()}
+    assert listed[mine]["SupplierConfirmation"] == "Confirmed"
+    assert listed[theirs]["SupplierConfirmation"] == "Rejected"
+    assert listed[theirs]["Status"] == "Sent"                                     # không tự hủy PO
+
+
+def test_supplier_date_proposal_needs_admin(env):
+    mine = env["state"]["po_mine"]
+    soon = (date.today() + timedelta(days=10)).isoformat()
+    later = (date.today() + timedelta(days=20)).isoformat()
+    propose = lambda **body: call(env, "ncc_mot", "post", f"/api/supplier/purchase-orders/{mine}/propose-date", json=body)
+    detail = lambda: call(env, "ncc_mot", "get", f"/api/supplier/purchase-orders/{mine}").get_json()
+    decide = lambda rid, **body: call(env, "admin", "post",
+                                      f"/api/purchase-orders/{mine}/date-proposals/{rid}/decision", json=body)
+    assert propose(ProposedDate=soon).status_code == 400                           # thiếu lý do
+    assert propose(ProposedDate="2000-01-01", Reason="x").status_code == 400
+    assert propose(ProposedDate=soon, Reason="x", LineNo=9).status_code == 409
+    first = propose(ProposedDate=soon, Reason="kẹt cảng").get_json()["ResponseID"]
+    assert propose(ProposedDate=soon, Reason="bấm lại").status_code == 409
+    assert detail()["ExpectedDate"] is None                                        # chưa duyệt thì chưa đổi
+    second = propose(ProposedDate=later, Reason="lùi thêm").get_json()["ResponseID"]
+    assert decide(first, Decision="Approve").status_code == 409                     # đã bị đề xuất mới thay
+    assert decide(second, Decision="Reject").status_code == 400                     # thiếu lý do
+    listed = {p["POID"]: p for p in call(env, "admin", "get", "/api/purchase-orders").get_json()}
+    assert listed[mine]["PendingProposals"] == 1
+    assert decide(second, Decision="Approve").status_code == 200
+    assert decide(second, Decision="Approve").status_code == 409
+    body = detail()
+    assert body["ExpectedDate"] == later
+    assert [r["Decision"] for r in body["Responses"] if r["ResponseID"] == second] == ["Approved"]
+    history = call(env, "admin", "get", f"/api/purchase-orders/{mine}/expected-date-history").get_json()
+    assert history[-1]["NewDate"] == later and "lùi thêm" in history[-1]["Reason"]
+    third = propose(ProposedDate=soon, Reason="giao sớm được").get_json()["ResponseID"]
+    assert decide(third, Decision="Reject", Reason="kho chưa sẵn").status_code == 200
+    assert detail()["ExpectedDate"] == later
+    seen = call(env, "admin", "get", f"/api/purchase-orders/{mine}/supplier-responses").get_json()
+    assert [r["Kind"] for r in seen] == ["CONFIRM", "PROPOSE_DATE", "PROPOSE_DATE", "PROPOSE_DATE"]
+    assert call(env, "admin", "post", f"/api/purchase-orders/{env['state']['po_theirs']}/date-proposals/{third}/decision",
+                json={"Decision": "Approve"}).status_code == 404
+
+
+def test_supplier_loses_access_when_locked_or_removed(env):
+    assert call(env, "admin", "put", "/api/admin/users/ncc.mot", json={"Status": "Inactive"}).status_code == 200
+    assert call(env, "ncc_mot", "get", "/api/supplier/purchase-orders").status_code == 401
+    assert login(env, "ncc.mot", PW1).status_code == 403
+    assert call(env, "admin", "delete", "/api/suppliers/S-P2").status_code == 200
+    assert call(env, "ncc_hai", "get", "/api/supplier/purchase-orders").status_code == 403
+    assert login(env, "ncc.hai", PW1).status_code == 403
+
+
+def test_supplier_migrations_can_run_again(env):
+    """Hai migration đổi ràng buộc chạy lại được (lỗi giữa chừng vẫn chạy tiếp được)."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import migrate
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM schema_version WHERE version IN (12, 13, 16, 17, 18)")
+        cur.execute("ALTER TABLE app_user DROP CONSTRAINT user_tenant_chk")
+        conn.commit()
+        cur.close()
+        assert migrate.migrate(conn, out=lambda *_: None) == [12, 13, 16, 17, 18]
+    finally:
+        conn.close()
+    with pytest.raises(Exception):
+        sql(env, "UPDATE app_user SET supplier_id=NULL WHERE role_code='supplier'")

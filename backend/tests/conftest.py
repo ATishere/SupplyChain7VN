@@ -125,9 +125,10 @@ def make_token():
 
 
 def account_row(role="admin", status="Active", org_id=None, customer_id=None,
-                org_status="Active", password_changed_at=None):
+                org_status="Active", password_changed_at=None, supplier_id=None, supplier_status=None):
     return {"Role": role, "Status": status, "OrganizationID": org_id, "CustomerID": customer_id,
-            "PasswordChangedAt": password_changed_at, "OrgStatus": org_status}
+            "PasswordChangedAt": password_changed_at, "OrgStatus": org_status,
+            "SupplierID": supplier_id, "SupplierStatus": supplier_status}
 
 
 def auth(token):

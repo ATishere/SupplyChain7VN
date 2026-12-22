@@ -49,6 +49,7 @@ export const ROLE_VI = {
   org_manager: "Quản lý tổ chức",
   org_staff: "Nhân viên tổ chức",
   customer: "Khách hàng",
+  supplier: "Nhà cung cấp",
 };
 
 export const TXN_VI = {

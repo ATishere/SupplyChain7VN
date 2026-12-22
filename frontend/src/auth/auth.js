@@ -10,8 +10,9 @@ export const ORG_ROLE_IDS   = ["org_manager", "org_staff"];
 export const normalizeRole  = (role) => String(role ?? "").trim().toLowerCase();
 export const isAdminRole    = (role) => ADMIN_ROLE_IDS.includes(normalizeRole(role));
 export const isOrgRole      = (role) => ORG_ROLE_IDS.includes(normalizeRole(role));
-export const isKnownRole    = (role) => isAdminRole(role) || isOrgRole(role) || normalizeRole(role) === "customer";
-export const homePageFor    = (role) => (isOrgRole(role) ? "orgDashboard" : "dashboard");
+export const isSupplierRole = (role) => normalizeRole(role) === "supplier";
+export const isKnownRole    = (role) => isAdminRole(role) || isOrgRole(role) || isSupplierRole(role) || normalizeRole(role) === "customer";
+export const homePageFor    = (role) => (isOrgRole(role) ? "orgDashboard" : isSupplierRole(role) ? "supplierOrders" : "dashboard");
 
 export const decodeJwt = (token) => {
   try {
@@ -111,7 +112,10 @@ export const NAV_ORG = [
 
 export const NAV_ORG_MANAGER = { id:"orgMembers", icon:"👥", label:"Quản lý thành viên" };
 
+export const NAV_SUPPLIER = [{ id:"supplierOrders", icon:"📥", label:"Đơn mua hàng" }];
+
 export const navForRole = (role) => {
+  if (isSupplierRole(role)) return NAV_SUPPLIER;
   if (isOrgRole(role)) {
     return normalizeRole(role) === "org_manager" ? [...NAV_ORG, NAV_ORG_MANAGER] : NAV_ORG;
   }

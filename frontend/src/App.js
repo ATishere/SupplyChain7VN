@@ -1,13 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Accounts } from "./pages/admin/Accounts";
+import { SupplierOrders } from "./pages/supplier/SupplierOrders";
+import { SupplierResponsesModal, CONFIRMATION } from "./components/purchasing/SupplierResponses";
 import { ChangePasswordModal } from "./components/account/ChangePasswordModal";
 import { useTableView, SortableHeader, TablePager } from "./utils/tableView";
 import { CSVLink } from "react-csv";
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { request, apiFetch, apiPost, apiPut, apiDel, apiPatch } from "./api/client";
 import {
-  ORG_ROLE_IDS, isAdminRole, isOrgRole, isKnownRole, normalizeRole, homePageFor,
+  ORG_ROLE_IDS, isAdminRole, isOrgRole, isSupplierRole, isKnownRole, normalizeRole, homePageFor,
   decodeJwt, getToken, setAuth, getAuth, clearAuth, bootstrapAuth, navForRole,
 } from "./auth/auth";
 import { fmtVnd, catVi, unitVi, CATS, CAT_GRAD, STATUS_VI, TXN_VI } from "./utils/format";
@@ -1433,6 +1435,7 @@ const PurchaseOrders = () => {
   const [receiptForm, setReceiptForm] = useState({ WarehouseID: "", Notes: "", Lines: {} });
   const [priceWarning, setPriceWarning] = useState("");
   const [scheduleTarget, setScheduleTarget] = useState(null);
+  const [responseTarget, setResponseTarget] = useState(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -1554,11 +1557,18 @@ const PurchaseOrders = () => {
                   <td style={{ padding:"12px 16px" }}>
                     <StatusBadge status={po.Status} />
                     {po.ClosedShort && <div style={{ marginTop:4 }}><Tag tone="warning">Đã đóng (thiếu)</Tag></div>}
+                    {CONFIRMATION[po.SupplierConfirmation] && (po.SentAt || po.SupplierConfirmation !== "Unconfirmed") && po.Status !== "Cancelled" && (
+                      <div style={{ marginTop:4 }}><Tag tone={CONFIRMATION[po.SupplierConfirmation].tone}>{CONFIRMATION[po.SupplierConfirmation].text}</Tag></div>
+                    )}
+                    {po.PendingProposals > 0 && <div style={{ marginTop:4 }}><Tag tone="warning">Đề xuất ngày chờ duyệt</Tag></div>}
                   </td>
                   <td style={{ padding:"12px 16px" }}>
                     <div style={{ display:"flex", gap:6 }}>
                       {po.Status !== "Cancelled" && (
                         <button type="button" className="btn-teal" onClick={()=>setScheduleTarget(po)} style={{ padding:"5px 10px", fontSize:12 }}>Ngày giao</button>
+                      )}
+                      {(po.PendingProposals > 0 || (po.SupplierConfirmation && po.SupplierConfirmation !== "Unconfirmed")) && (
+                        <button type="button" className="btn-ghost" onClick={()=>setResponseTarget(po)} style={{ padding:"5px 10px", fontSize:12 }}>Phản hồi NCC</button>
                       )}
                       {po.Status === "Ordered" && (
                         <button className="btn-ghost" onClick={()=>sendToSupplier(po)} style={{ padding:"5px 10px", fontSize:12 }}>Gửi NCC</button>
@@ -1616,6 +1626,7 @@ const PurchaseOrders = () => {
       )}
 
       {scheduleTarget && <PoScheduleModal po={scheduleTarget} onClose={()=>setScheduleTarget(null)} onChanged={load} />}
+      {responseTarget && <SupplierResponsesModal po={responseTarget} onClose={()=>setResponseTarget(null)} onChanged={load} />}
 
       {receiptTarget && (
         <Modal title={`Nhận hàng · ${receiptTarget.POID}`} onClose={()=>setReceiptTarget(null)}>
@@ -2687,6 +2698,7 @@ const PAGES = {
   cpr:CustomerRequests, organizations:Organizations, users:Accounts,
   orgDashboard:OrgDashboard, orgProfile:OrgProfile, orgCatalog:OrgCatalog,
   orgRequests:OrgRequests, orgMembers:OrgMembers,
+  supplierOrders:SupplierOrders,
 };
 
 export default function App() {
@@ -2743,7 +2755,7 @@ export default function App() {
   useEffect(() => {
     if (screen !== "app") return;
     const role = user?.role;
-    if (!isAdminRole(role) && !isOrgRole(role)) return;
+    if (!isAdminRole(role) && !isOrgRole(role) && !isSupplierRole(role)) return;
     if (!navForRole(role).some(n => n.id === page)) setPage(homePageFor(role), { replace: true });
   }, [screen, page, user?.role, setPage]);
 
@@ -2754,14 +2766,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (screen === "app") refreshPending();
-  }, [screen, page, refreshPending]);
+    if (screen === "app" && !isSupplierRole(user?.role)) refreshPending();
+  }, [screen, page, user?.role, refreshPending]);
 
   const handleLogin = (authUser) => {
     const role = normalizeRole(authUser?.role);
     const next = { ...(authUser || {}), role };
     if (isOrgRole(role)) { setUser(next); setPage("orgDashboard"); setScreen("app"); return; }
     if (isAdminRole(role)) { setUser(next); setPage("dashboard"); setScreen("app"); return; }
+    if (isSupplierRole(role)) { setUser(next); setPage("supplierOrders"); setScreen("app"); return; }
     if (role === "customer") { setUser(next); setScreen("customer"); return; }
     localStorage.removeItem("token");
     clearAuth();
@@ -2784,12 +2797,13 @@ export default function App() {
 
   const orgView = isOrgRole(user?.role);
   const adminView = isAdminRole(user?.role);
+  const supplierView = isSupplierRole(user?.role);
   const navItems = navForRole(user?.role);
 
   if (screen === "landing") return <LandingPage onEnter={() => setScreen("login")} />;
   if (screen === "login")   return <LoginPage onLogin={handleLogin} onCustomerPortal={() => setScreen("customer")} />;
   if (screen === "customer") return <><ToastContainer /><CustomerPortal onBack={() => handleLogout("login")} /></>;
-  if (!navItems.length || !(orgView || adminView)) return <LandingPage onEnter={() => setScreen("login")} />;
+  if (!navItems.length || !(orgView || adminView || supplierView)) return <LandingPage onEnter={() => setScreen("login")} />;
 
   const activePage = navItems.some(n => n.id === page) ? page : navItems[0].id;
   const Page = PAGES[activePage] || (orgView ? OrgDashboard : Dashboard);
@@ -2813,4 +2827,4 @@ export default function App() {
   );
 }
 
-export { Modal, Label, GlassInput, askConfirm, ToastContainer, InvoiceModal, Orders, Stocktake, PurchaseRequisitions, Returns, Organizations };
+export { Modal, Label, GlassInput, askConfirm, ToastContainer, InvoiceModal, PurchaseOrders, Orders, Stocktake, PurchaseRequisitions, Returns, Organizations };

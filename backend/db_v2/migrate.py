@@ -11,6 +11,10 @@ import re
 import sys
 from pathlib import Path
 
+# "Ràng buộc không tồn tại": MariaDB, MySQL (CHECK / CONSTRAINT). Cho phép bỏ rồi tạo lại được nhiều lần.
+MISSING_CONSTRAINT = {1091, 3821, 3940}
+DROP_CONSTRAINT = re.compile(r"ALTER\s+TABLE\s+\w+\s+DROP\s+CONSTRAINT\s+\w+", re.IGNORECASE)
+
 BACKEND = Path(__file__).resolve().parent.parent
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 
@@ -56,7 +60,11 @@ def migrate(conn, status_only=False, out=print):
                 out(f"Chưa chạy: {path.name}")
                 continue
             for statement in split_statements(path.read_text(encoding="utf-8")):
-                cursor.execute(statement)
+                try:
+                    cursor.execute(statement)
+                except Exception as error:
+                    if not (DROP_CONSTRAINT.fullmatch(statement) and getattr(error, "errno", None) in MISSING_CONSTRAINT):
+                        raise
             cursor.execute("INSERT INTO schema_version (version, name) VALUES (%s, %s)", (version, path.stem))
             conn.commit()
             out(f"Đã chạy: {path.name}")
