@@ -97,6 +97,7 @@ export const NAV = [
   { id:"inventory", icon:"📋", label:"Tồn kho", group:"Kho" },
   { id:"stocktake", icon:"🧮", label:"Kiểm kê", group:"Kho" },
   { id:"ledger",    icon:"📚", label:"Sổ kho", group:"Kho" },
+  { id:"users",     icon:"👤", label:"Tài khoản", group:"Hệ thống" },
 ];
 
 export const NAV_ORG = [

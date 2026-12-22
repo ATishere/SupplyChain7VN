@@ -245,6 +245,14 @@ export const StarRating = ({ value }) => {
   );
 };
 
+// Người lập chứng từ không được tự duyệt (backend: SELF_APPROVAL).
+export const isOwnDocument = (creatorId, userId) =>
+  creatorId != null && userId != null && Number(creatorId) === Number(userId);
+
+export const SelfApprovalHint = () => (
+  <span style={{ fontSize: 11, color: "var(--text-muted)", alignSelf: "center" }}>Bạn lập phiếu này, cần người khác duyệt</span>
+);
+
 export const ColdStartBanner = () => {
   const [status, setStatus] = useState({ waking: false, slowCount: 0 });
   useEffect(() => subscribeServerStatus(setStatus), []);

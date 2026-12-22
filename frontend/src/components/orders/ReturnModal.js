@@ -70,7 +70,7 @@ export const ReturnModal = ({ order, onClose, onSubmitted }) => {
           </div>
           <div>
             <Label>SỐ LƯỢNG TRẢ</Label>
-            <GlassInput type="number" min={1} max={max} value={quantity} onChange={e => setQuantity(e.target.value)} />
+            <GlassInput type="number" min={1} step={1} max={max} value={quantity} onChange={e => setQuantity(e.target.value)} />
           </div>
           <div>
             <Label>LÝ DO TRẢ HÀNG</Label>

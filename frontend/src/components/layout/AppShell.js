@@ -15,6 +15,7 @@ export const AppShell = ({
   orgView,
   orgContext,
   onLogout,
+  onChangePassword,
   children,
 }) => {
   const { theme, toggleTheme } = useTheme();
@@ -91,6 +92,14 @@ export const AppShell = ({
               </Fragment>
             ))}
           </nav>
+
+          <div style={{ padding: "0 10px 8px" }}>
+            <button type="button" className="nav-item" title="Đổi mật khẩu" aria-label="Đổi mật khẩu" onClick={onChangePassword}
+              style={{ width: "100%", background: "none", border: 0, cursor: "pointer", font: "inherit", textAlign: "left" }}>
+              <Icon name="password" />
+              <span className="nav-label">Đổi mật khẩu</span>
+            </button>
+          </div>
 
           <div className="sidebar-foot" style={{ padding: "14px 16px", borderTop: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 10 }}>
             <div style={{ width: 34, height: 34, background: "var(--primary)", color: "var(--primary-fg)", borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, flexShrink: 0 }} aria-hidden="true"><Icon name="user" size={17} /></div>

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { apiFetch, apiPost, apiPut } from "../../api/client";
 import { useTableView } from "../../utils/tableView";
+import { PASSWORD_HINT } from "../../utils/password";
 import { ROLE_VI } from "../../utils/format";
 import { GlassInput, GlassSelect, Label, IdBadge, StatusBadge, Modal, showToast } from "../../components/ui";
 import { DataTable } from "../../components/data/DataTable";
@@ -137,7 +138,7 @@ export const OrgMembers = ({ role }) => {
               <div><Label>EMAIL</Label><GlassInput value={form.Email || ""} onChange={e => setForm({ ...form, Email: e.target.value })} /></div>
             </div>
             <div>
-              <Label>{modal === "add" ? "MẬT KHẨU * (tối thiểu 8 ký tự)" : "MẬT KHẨU MỚI (để trống nếu giữ nguyên)"}</Label>
+              <Label>{modal === "add" ? `MẬT KHẨU * (${PASSWORD_HINT})` : "MẬT KHẨU MỚI (để trống nếu giữ nguyên)"}</Label>
               <GlassInput type="password" value={form.Password || ""} onChange={e => setForm({ ...form, Password: e.target.value })} />
             </div>
             {modal === "edit" && (

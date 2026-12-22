@@ -8,7 +8,6 @@ import { PageHeader } from "../../components/layout/PageHeader";
 
 export const OrgCatalog = () => {
   const [products, setProducts] = useState([]);
-  const [suppliers, setSuppliers] = useState([]);
   const [stock, setStock] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -21,12 +20,11 @@ export const OrgCatalog = () => {
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
-    Promise.all([apiFetch("/products"), apiFetch("/suppliers"), apiFetch("/inventory")])
-      .then(([p, s, inv]) => {
+    Promise.all([apiFetch("/products"), apiFetch("/inventory")])
+      .then(([p, inv]) => {
         const byProduct = {};
         inv.forEach(i => { byProduct[i.ProductID] = (byProduct[i.ProductID] || 0) + Number(i.QuantityAvailable || 0); });
         setProducts(p);
-        setSuppliers(s);
         setStock(byProduct);
         setLoading(false);
       })
@@ -55,7 +53,6 @@ export const OrgCatalog = () => {
     return { ProductID, Quantity, ProductName: product.ProductName, UnitPrice: Number(product.UnitPrice || 0) };
   });
   const total = lines.reduce((a, l) => a + l.UnitPrice * l.Quantity, 0);
-  const supplierName = (id) => suppliers.find(s => s.SupplierID === id)?.SupplierName || id || "—";
 
   const submit = async () => {
     if (lines.length === 0) { showToast("Chọn ít nhất một sản phẩm và số lượng.", "error"); return; }
@@ -91,7 +88,6 @@ export const OrgCatalog = () => {
     { label: "Tên sản phẩm", sort: "name" },
     { label: "Danh mục", sort: "cat" },
     { label: "ĐVT" },
-    { label: "Nhà cung cấp" },
     { label: "Giá B2B", sort: "price", align: "right" },
     { label: "Tồn khả dụng", sort: "stock", align: "right" },
     { label: "Số lượng yêu cầu" },
@@ -132,7 +128,6 @@ export const OrgCatalog = () => {
             <td style={{ padding: "12px 16px", fontWeight: 600 }}>{p.ProductName}</td>
             <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}>{catVi(p.Category)}</td>
             <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}>{unitVi(p)}</td>
-            <td style={{ padding: "12px 16px", color: "var(--text-muted)", whiteSpace: "nowrap" }}>{supplierName(p.SupplierID)}</td>
             <td className="tabular-nums" style={{ padding: "12px 16px", textAlign: "right", fontWeight: 600, whiteSpace: "nowrap" }}>{fmtVnd(p.UnitPrice)}</td>
             <td className="tabular-nums" style={{ padding: "12px 16px", textAlign: "right", whiteSpace: "nowrap" }}>{(stock[p.ProductID] || 0).toLocaleString("vi-VN")}</td>
             <td style={{ padding: "12px 16px", whiteSpace: "nowrap" }}>
@@ -141,6 +136,7 @@ export const OrgCatalog = () => {
                 aria-label={`Số lượng yêu cầu cho ${p.ProductName}`}
                 type="number"
                 min="0"
+                step="1"
                 style={{ width: 92, padding: "6px 10px", textAlign: "right" }}
                 value={cart[p.ProductID] ?? ""}
                 placeholder="0"

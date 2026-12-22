@@ -21,8 +21,6 @@ def test_next_code_is_single_upsert(fdb):
 
 
 @pytest.mark.parametrize("path,body", [
-    ("/api/orders", {"OrderDate": "2026-01-01", "ProductID": "P1", "CustomerID": "C1", "OrderID": "ord-2026-000009"}),
-    ("/api/organizations", {"OrganizationName": "X", "OrganizationID": "ORG-2026-000001"}),
     ("/api/customers", {"CustomerID": "org-2026-5 ", "CustomerName": "X", "ContactNumber": "1", "Address": "a"}),
 ])
 def test_system_shaped_codes_are_rejected(client, admin, fdb, path, body):

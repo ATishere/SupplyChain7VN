@@ -10,9 +10,9 @@ export const orderUpdatePayload = (form) =>
   pick(form, ["OrderDate", "Bill", "CustomerID", "ProductID", "Quantity", "VatRate", "PaymentMethod"]);
 
 export const orderCreatePayload = (form) => {
+  // Mã đơn do server sinh: không bao giờ gửi OrderID.
   const payload = pick(form, ["OrderDate", "Bill", "CustomerID", "ProductID", "Quantity", "VatRate", "VatAmount", "PaymentMethod"]);
-  const code = String(form.OrderID || "").trim();
-  return { ...payload, ...(code ? { OrderID: code } : {}), Status: "Pending" };
+  return { ...payload, Status: "Pending" };
 };
 
 export const customerUpdatePayload = (form) => ({

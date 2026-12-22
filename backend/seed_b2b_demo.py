@@ -10,10 +10,11 @@ Cách làm: chỉ tạo trực tiếp những gì API không tạo được (tà
 code nghiệp vụ sinh ra — seed không thể tạo dữ liệu mà app không tạo được.
 
 Đặc điểm:
-- Idempotent ở mức tổ chức: nếu tổ chức demo ORG001 đã có thì không làm gì.
+- Idempotent ở mức tổ chức: nếu tổ chức demo (theo mã số thuế) đã có thì không làm gì.
+- Hai admin (admin, admin2) vì người tạo chứng từ không được tự duyệt.
 - Không xóa dữ liệu hiện có, không reset mật khẩu.
-- Mật khẩu KHÔNG hardcode (repo có thể công khai): lấy từ DEMO_PASSWORD / ADMIN_PASSWORD
-  trong môi trường, nếu thiếu thì sinh ngẫu nhiên và in ra MỘT lần.
+- Mật khẩu KHÔNG hardcode (repo có thể công khai): lấy từ DEMO_PASSWORD / ADMIN_PASSWORD /
+  ADMIN2_PASSWORD trong môi trường, nếu thiếu thì sinh ngẫu nhiên và in ra MỘT lần.
 - Ghi dữ liệu thật vào DB đang trỏ tới (DB_* hoặc .env): đừng chạy nhầm trên production.
 """
 
@@ -31,7 +32,8 @@ load_dotenv()
 
 DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD") or secrets.token_urlsafe(12)
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD") or secrets.token_urlsafe(12)
-ORG_CODE = "ORG001"
+ADMIN2_PASSWORD = os.environ.get("ADMIN2_PASSWORD") or secrets.token_urlsafe(12)
+ORG_TAX_CODE = "0301234567"
 
 SUPPLIERS = [
     ("S001", "Công ty Cơ khí Hòa Phát", "0281110001", "TP. Hồ Chí Minh"),
@@ -92,9 +94,10 @@ def main():
 
     conn = get_connection()
     cur = conn.cursor(dictionary=True)
-    cur.execute("SELECT id FROM customer WHERE code=%s", (ORG_CODE,))
-    if cur.fetchone():
-        print(f"Tổ chức {ORG_CODE} đã tồn tại — bỏ qua seed (idempotent).")
+    cur.execute("SELECT code FROM customer WHERE tax_code=%s", (ORG_TAX_CODE,))
+    existing = cur.fetchone()
+    if existing:
+        print(f"Tổ chức demo {existing['code']} đã tồn tại — bỏ qua seed (idempotent).")
         cur.close(); conn.close()
         return
     created_admin = ensure_admin(cur)
@@ -109,6 +112,15 @@ def main():
         if not pw:
             raise SystemExit("Đã có user 'admin' từ trước: đặt ADMIN_PASSWORD để seed đăng nhập và tạo dữ liệu.")
         s.login("admin", "admin", pw)
+
+    # Quản trị viên thứ hai: duyệt những chứng từ do 'admin' tạo (và ngược lại)
+    r = s.call("admin", "post", "/api/admin/users", ok=(201, 409),
+               json={"Username": "admin2", "Password": ADMIN2_PASSWORD, "FullName": "Người phê duyệt",
+                     "Role": "admin"})
+    created_admin2 = "Username" in r
+    if not created_admin2 and not os.environ.get("ADMIN2_PASSWORD"):
+        raise SystemExit("Đã có user 'admin2' từ trước: đặt ADMIN2_PASSWORD để seed đăng nhập.")
+    s.login("approver", "admin2", ADMIN2_PASSWORD)
 
     print("Seeding B2B demo data (qua API)...")
     for code, name, phone, loc in SUPPLIERS:
@@ -126,28 +138,19 @@ def main():
                json={"ProductID": pid, "WarehouseID": wid, "QuantityAvailable": qty})
     print("  + danh mục: NCC, kho, sản phẩm, tồn đầu kỳ")
 
-    s.call("admin", "post", "/api/organizations", json={
-        "OrganizationID": ORG_CODE, "OrganizationName": "Công ty TNHH ABC", "TaxCode": "0301234567",
+    org_code = s.call("admin", "post", "/api/organizations", json={
+        "OrganizationName": "Công ty TNHH ABC", "TaxCode": ORG_TAX_CODE,
         "Address": "12 Lê Lợi, Quận 1, TP. Hồ Chí Minh", "Representative": "Nguyễn Văn An",
-        "RepresentativePhone": "0912345678", "RepresentativeEmail": "contact@abc.vn"})
-    # Manager đầu tiên của tổ chức do admin tạo trực tiếp (API thành viên cần một manager sẵn có)
-    conn = get_connection()
-    cur = conn.cursor(dictionary=True)
-    cur.execute("SELECT id FROM customer WHERE code=%s", (ORG_CODE,))
-    org_pk = cur.fetchone()["id"]
-    pw_hash = bcrypt.hashpw(DEMO_PASSWORD.encode(), bcrypt.gensalt(12)).decode()
-    cur.execute(
-        "INSERT INTO app_user (username, password_hash, account_type, role_code, customer_id, full_name, position_title) "
-        "VALUES ('an.nguyen', %s, 'customer', 'org_manager', %s, 'Nguyễn Văn An', 'Giám đốc mua hàng')",
-        (pw_hash, org_pk))
-    conn.commit()
-    cur.close(); conn.close()
+        "RepresentativePhone": "0912345678", "RepresentativeEmail": "contact@abc.vn"})["OrganizationID"]
+    s.call("admin", "post", "/api/admin/users", json={
+        "Username": "an.nguyen", "Password": DEMO_PASSWORD, "FullName": "Nguyễn Văn An",
+        "Role": "org_manager", "CustomerID": org_code, "Position": "Giám đốc mua hàng"})
     s.login("manager", "an.nguyen", DEMO_PASSWORD)
     s.call("manager", "post", "/api/organizations/members",
            json={"Username": "binh.tran", "Password": DEMO_PASSWORD, "FullName": "Trần Thị Bình",
                  "Position": "Chuyên viên mua hàng"})
     s.login("staff", "binh.tran", DEMO_PASSWORD)
-    print(f"  + tổ chức {ORG_CODE} và 2 tài khoản (an.nguyen, binh.tran)")
+    print(f"  + tổ chức {org_code} và 2 tài khoản (an.nguyen, binh.tran)")
 
     # CPR: nhân viên lập Nháp -> manager duyệt nội bộ -> admin duyệt -> chuyển đơn
     cpr1 = s.call("staff", "post", "/api/customer-purchase-requests", json={
@@ -167,9 +170,9 @@ def main():
 
     # Một đơn đã hoàn tất để có dữ liệu trả hàng
     done = s.call("admin", "post", "/api/orders", json={
-        "OrderDate": "2026-01-05", "ProductID": "P001", "Quantity": 2, "CustomerID": ORG_CODE,
+        "OrderDate": "2026-01-05", "ProductID": "P001", "Quantity": 2, "CustomerID": org_code,
         "PaymentMethod": "Chuyển khoản"})["OrderID"]
-    s.call("admin", "patch", f"/api/orders/{done}/status", json={"Status": "Accepted"})
+    s.call("approver", "patch", f"/api/orders/{done}/status", json={"Status": "Accepted"})
     s.call("admin", "patch", f"/api/orders/{done}/status", json={"Status": "Completed"})
     rtn_pending = s.call("manager", "post", "/api/returns", json={
         "OriginalOrderID": done, "Quantity": 1, "Reason": "Động cơ có tiếng ồn bất thường khi chạy thử"})["ReturnID"]
@@ -182,7 +185,7 @@ def main():
     # Mua hàng: PR -> PO -> nhận một phần; PO nhận đủ; PO đã gửi chờ giao
     pr1 = s.call("admin", "post", "/api/purchase-requisitions", json={
         "Items": [{"ProductID": "P001", "Quantity": 5}], "Reason": "Mua động cơ bổ sung", "WarehouseID": "W001"})["PRID"]
-    s.call("admin", "patch", f"/api/purchase-requisitions/{pr1}/status", json={"Status": "Approved"})
+    s.call("approver", "patch", f"/api/purchase-requisitions/{pr1}/status", json={"Status": "Approved"})
     po1 = s.call("admin", "post", "/api/purchase-orders", json={"PRID": pr1, "SupplierID": "S002"})["POID"]
     s.call("admin", "post", f"/api/purchase-orders/{po1}/receipts",
            json={"Items": [{"ProductID": "P001", "QuantityReceived": 3}], "Notes": "Nhận đợt 1, còn 2 chiếc chờ giao"})
@@ -206,11 +209,13 @@ def main():
     print(f"  + kiểm kê {st} (Completed)")
 
     print("\nHoàn tất seed demo. Tài khoản:")
-    print(f"  - an.nguyen / {DEMO_PASSWORD}  (org_manager, {ORG_CODE})")
-    print(f"  - binh.tran / {DEMO_PASSWORD}  (org_staff, {ORG_CODE})")
+    print(f"  - an.nguyen / {DEMO_PASSWORD}  (org_manager, {org_code})")
+    print(f"  - binh.tran / {DEMO_PASSWORD}  (org_staff, {org_code})")
+    if created_admin2:
+        print(f"  - admin2 / {ADMIN2_PASSWORD}  (admin)  [vừa tạo — ghi lại ngay]")
     if created_admin:
         print(f"  - admin / {ADMIN_PASSWORD}  (admin)  [vừa tạo — ghi lại ngay, sẽ không hiển thị lần nữa]")
-    print("Mật khẩu chỉ có trong lần chạy này nếu không đặt DEMO_PASSWORD/ADMIN_PASSWORD; hãy đổi sau khi dùng.")
+    print("Mật khẩu chỉ có trong lần chạy này nếu không đặt DEMO_PASSWORD/ADMIN_PASSWORD/ADMIN2_PASSWORD; hãy đổi sau khi dùng.")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ on:
   push:
     paths: ['backend/**', '.github/workflows/backend-tests.yml']
   pull_request:
-    paths: ['backend/**']
+    paths: ['backend/**', '.github/workflows/backend-tests.yml']
 
 jobs:
   pytest:
@@ -19,3 +19,69 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-dev.txt
       # Test dùng DB giả (tests/conftest.py), không cần MySQL và không đụng DB thật.
       - run: python -m pytest tests -q
+
+  mysql:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          # DB dùng một lần của CI, chỉ nghe trên runner; không phải bí mật.
+          MYSQL_ROOT_PASSWORD: ci-throwaway
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h127.0.0.1 -pci-throwaway"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      MYSQL_PWD: ci-throwaway
+      SC7_TEST_DB_HOST: 127.0.0.1
+      SC7_TEST_DB_PORT: '3306'
+      SC7_TEST_DB_USER: root
+      SC7_TEST_DB_PASSWORD: ci-throwaway
+      DB_HOST: 127.0.0.1
+      DB_PORT: '3306'
+      DB_USER: root
+      DB_PASSWORD: ci-throwaway
+      DB_NAME: supplychain7vn
+      DB_SSL_DISABLED: '1'
+      JWT_SECRET_KEY: ci-only-secret-key-ci-only-secret-key-0123456789
+      CORS_ORIGINS: http://localhost:3000
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Lược đồ v2 và di trú v1 -> v2
+        run: |
+          run_sql() { mysql -h127.0.0.1 -P3306 -uroot --default-character-set=utf8mb4 "$@"; }
+          # schema v1 không khai collation: tạo sẵn DB cùng collation với v2 để so sánh được
+          run_sql -e "CREATE DATABASE chainsync CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+          run_sql < schema.sql
+          run_sql < migration_b2b_v1.sql
+          run_sql < db_v2/tests/v1_fixture.sql
+          run_sql < db_v2/schema_v2.sql
+          run_sql < db_v2/migrate_v1_to_v2.sql
+          python -m pytest db_v2/tests/test_db_v2.py -q
+      - name: API trên DB thật (schema_v2 + migrate.py)
+        run: |
+          run_sql() { mysql -h127.0.0.1 -P3306 -uroot --default-character-set=utf8mb4 "$@"; }
+          run_sql -e "DROP DATABASE supplychain7vn"
+          run_sql < db_v2/schema_v2.sql
+          python db_v2/migrate.py
+          python -m pytest db_v2/tests/test_api_v2.py -q
+      - name: Seed demo trên DB sạch (chạy hai lần) và đối soát
+        run: |
+          run_sql() { mysql -h127.0.0.1 -P3306 -uroot --default-character-set=utf8mb4 "$@"; }
+          run_sql -e "DROP DATABASE supplychain7vn"
+          run_sql < db_v2/schema_v2.sql
+          python db_v2/migrate.py
+          python seed_b2b_demo.py > /dev/null
+          python seed_b2b_demo.py | grep -q "bỏ qua seed"
+          for v in "v_stock_reconciliation WHERE drift<>0" v_over_received v_over_returned v_over_shipped v_sod_violations; do
+            n="$(run_sql -N -B supplychain7vn -e "SELECT COUNT(*) FROM $v")"
+            echo "$v = $n"; [ "$n" = "0" ]
+          done

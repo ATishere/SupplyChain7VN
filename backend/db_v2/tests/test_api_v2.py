@@ -52,6 +52,8 @@ def env():
     hash_org = bcrypt.hashpw(ORG_PW.encode(), bcrypt.gensalt(4)).decode()
     cur.execute("INSERT INTO app_user (username, password_hash, account_type, role_code, full_name) "
                 "VALUES ('admin', %s, 'internal', 'admin', 'Quản trị')", (hash_admin,))
+    cur.execute("INSERT INTO app_user (username, password_hash, account_type, role_code, full_name) "
+                "VALUES ('boss', %s, 'internal', 'admin', 'Người duyệt')", (hash_admin,))
     cur.execute("INSERT INTO customer (code, name, customer_type, tax_code, address, phone, status) "
                 "VALUES ('ORG-T1', 'Công ty Thử Nghiệm', 'Business', '0101010101', 'Hà Nội', '0900000001', 'Active')")
     org_pk = cur.lastrowid
@@ -94,6 +96,7 @@ def test_login_flows(env):
     r = login(env, "admin", ADMIN_PW)
     assert r.status_code == 200 and r.get_json()["role"] == "admin"
     env["state"]["admin"] = r.get_json()["access_token"]
+    env["state"]["boss"] = login(env, "boss", ADMIN_PW).get_json()["access_token"]
     r = login(env, "org.manager", ORG_PW)
     assert r.status_code == 200
     body = r.get_json()
@@ -152,7 +155,9 @@ def test_procurement_cycle(env):
     assert r.status_code == 201, r.get_json()
     prid = r.get_json()["PRID"]
     assert c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1"}).status_code == 409   # chưa duyệt
-    assert c("patch", f"/api/purchase-requisitions/{prid}/status", json={"Status": "Approved"}).status_code == 200
+    assert c("patch", f"/api/purchase-requisitions/{prid}/status", json={"Status": "Approved"}).status_code == 403   # tự duyệt
+    assert call(env, "boss", "patch", f"/api/purchase-requisitions/{prid}/status",
+                json={"Status": "Approved"}).status_code == 200
     r = c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1", "ShippingFee": 15000,
                                                 "ExpectedDate": "2099-01-01"})
     assert r.status_code == 201, r.get_json()
@@ -215,7 +220,8 @@ def test_sales_cycle(env):
 
     # tồn kho: P-T1=30, P-T2=20. Duyệt đơn -> trừ kho, lập phiếu xuất + hóa đơn
     assert org("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"}).status_code == 403
-    r = c("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"})
+    assert c("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"}).status_code == 403      # admin tự chuyển đơn
+    r = call(env, "boss", "patch", f"/api/orders/{order}/status", json={"Status": "Accepted"})
     assert r.status_code == 200, r.get_json()
     inv = {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}
     assert inv == {"P-T1": 18, "P-T2": 15}
@@ -229,14 +235,14 @@ def test_sales_cycle(env):
                                        "CustomerID": "ORG-T1", "PaymentMethod": "Chuyển khoản"})
     assert r.status_code == 201
     big = r.get_json()["OrderID"]
-    assert c("patch", f"/api/orders/{big}/status", json={"Status": "Accepted"}).status_code == 409
+    assert call(env, "boss", "patch", f"/api/orders/{big}/status", json={"Status": "Accepted"}).status_code == 409
     assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()} == {"P-T1": 18, "P-T2": 15}
     assert c("delete", f"/api/orders/{big}").status_code == 200
 
     # hủy đơn đã duyệt (admin) -> hoàn kho + hủy hóa đơn; khách không được hủy đơn đã duyệt
     r = c("post", "/api/orders", json={"OrderDate": "2026-01-03", "ProductID": "P-T2", "Quantity": 4, "CustomerID": "ORG-T1"})
     cancel_me = r.get_json()["OrderID"]
-    assert c("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Accepted"}).status_code == 200
+    assert call(env, "boss", "patch", f"/api/orders/{cancel_me}/status", json={"Status": "Accepted"}).status_code == 200
     assert {i["ProductID"]: i["QuantityAvailable"] for i in c("get", "/api/inventory").get_json()}["P-T2"] == 11
     assert org("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Cancelled"}).status_code == 403
     assert c("patch", f"/api/orders/{cancel_me}/status", json={"Status": "Cancelled"}).status_code == 200
@@ -260,7 +266,7 @@ def test_sales_cycle(env):
     r = c("post", f"/api/returns/{rid}/receive", json={})
     assert r.status_code == 200 and r.get_json()["NewQuantity"] == 20, r.get_json()
     ret = org("get", "/api/returns").get_json()[0]
-    assert ret["Status"] == "Received" and ret["RefundStatus"] == "Completed" and ret["CustomerID"] == "ORG-T1"
+    assert ret["Status"] == "Received" and ret["RefundStatus"] == "Pending" and ret["CustomerID"] == "ORG-T1"
     env["state"]["order"] = order
 
 
@@ -389,7 +395,7 @@ def test_concurrent_document_creation(env, threads, rounds):
         assert len(set(codes)) == threads * rounds
 
 
-def test_system_shaped_manual_codes_rejected(env):
+def test_client_document_codes_rejected(env):
     c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
     order = {"OrderDate": "2026-02-02", "ProductID": "P-T1", "CustomerID": "ORG-T1"}
     assert c("post", "/api/orders", json={**order, "OrderID": "ord-2099-000001"}).status_code == 400
@@ -397,7 +403,9 @@ def test_system_shaped_manual_codes_rejected(env):
              json={"OrganizationName": "X", "OrganizationID": "ORG-2099-000001"}).status_code == 400
     assert c("post", "/api/customers", json={"CustomerID": "ORG-2099-000002", "CustomerName": "X",
                                              "ContactNumber": "1", "Address": "a"}).status_code == 400
-    assert c("post", "/api/orders", json={**order, "OrderID": "MANUAL-1"}).status_code == 201
+    assert c("post", "/api/orders", json={**order, "OrderID": "MANUAL-1"}).status_code == 400
+    assert c("post", "/api/organizations",
+             json={"OrganizationName": "X", "OrganizationID": "ORG-MINE"}).status_code == 400
 
 
 def test_stocktake_keeps_movements_after_counting(env):
@@ -483,9 +491,254 @@ def test_invariants_after_stage0(env):
 
 def test_edit_organization_customer_without_phone(env):
     """Tổ chức tạo qua /api/organizations không có SĐT vẫn sửa được; khách lẻ vẫn bắt buộc SĐT."""
-    assert call(env, "admin", "post", "/api/organizations",
-                json={"OrganizationID": "ORG-NOPHONE", "OrganizationName": "Không SĐT"}).status_code == 201
+    r = call(env, "admin", "post", "/api/organizations", json={"OrganizationName": "Không SĐT"})
+    assert r.status_code == 201
+    code = r.get_json()["OrganizationID"]
     body = {"CustomerName": "Đổi tên", "ContactNumber": "", "Address": "", "CustomerType": "Business"}
-    assert call(env, "admin", "put", "/api/customers/ORG-NOPHONE", json=body).status_code == 200
+    assert call(env, "admin", "put", f"/api/customers/{code}", json=body).status_code == 200
     body["CustomerType"] = "Individual"
-    assert call(env, "admin", "put", "/api/customers/ORG-NOPHONE", json=body).status_code == 400
+    assert call(env, "admin", "put", f"/api/customers/{code}", json=body).status_code == 400
+
+
+# ── 9. Giai đoạn 1 ──────────────────────────────────────────────────────────
+PW1 = "Stage1-" + secrets.token_hex(8)
+
+
+def _as(env, who, username, password=PW1):
+    r = login(env, username, password)
+    assert r.status_code == 200, r.get_json()
+    env["state"][who] = r.get_json()["access_token"]
+
+
+def _new_user(env, username, role, **extra):
+    return call(env, "admin", "post", "/api/admin/users",
+                json={"Username": username, "Password": PW1, "FullName": username, "Role": role, **extra})
+
+
+def _new_org(env, name, **extra):
+    r = call(env, "admin", "post", "/api/organizations", json={"OrganizationName": name, **extra})
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()["OrganizationID"]
+
+
+def test_admin_provisions_accounts(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    org = _new_org(env, "Tổ chức cấp tài khoản", TaxCode="0900000009")
+    env["state"]["s1_org"] = org
+    assert c("post", "/api/customers", json={"CustomerID": "C-S1", "CustomerName": "Lẻ", "ContactNumber": "1",
+                                             "Address": "a"}).status_code == 201
+    assert _new_user(env, "s1.mgr", "org_manager", CustomerID=org).status_code == 201
+    assert _new_user(env, "s1.cust", "customer", CustomerID="C-S1").status_code == 201
+    assert _new_user(env, "s1.cust2", "customer", CustomerID="C-S1").status_code == 409
+    assert _new_user(env, "s1.bad", "customer", CustomerID=org).status_code == 409
+    assert _new_user(env, "s1.bad", "org_staff", CustomerID="C-S1").status_code == 409
+    assert _new_user(env, "s1.bad", "admin", CustomerID=org).status_code == 400
+    assert _new_user(env, "s1.mgr", "admin").status_code == 409
+    assert _new_user(env, "s1.admin", "admin").status_code == 201
+    _as(env, "s1_mgr", "s1.mgr")
+    assert login(env, "s1.admin", PW1).get_json()["role"] == "admin"
+    assert env["client"].post("/api/auth/customer-login",
+                              json={"customer_id": "C-S1", "password": PW1}).status_code == 200
+    assert call(env, "s1_mgr", "get", "/api/admin/users").status_code == 403
+    users = c("get", f"/api/admin/users?customer_id={org}").get_json()
+    assert [u["Username"] for u in users] == ["s1.mgr"] and "PasswordHash" not in users[0]
+    assert c("put", "/api/admin/users/admin", json={"Status": "Inactive"}).status_code == 403
+    assert c("put", "/api/admin/users/s1.admin", json={"Password": PW1 + "x"}).status_code == 403
+    assert c("put", "/api/admin/users/s1.mgr", json={"Password": PW1 + "x"}).status_code == 200
+    assert call(env, "s1_mgr", "get", "/api/orders").status_code == 401        # token cũ bị thu hồi
+    _as(env, "s1_mgr", "s1.mgr", PW1 + "x")
+
+
+def test_password_byte_limit(env):
+    long_vi = "mậtkhẩu" * 10           # < 128 ký tự nhưng > 72 byte
+    r = call(env, "admin", "post", "/api/admin/users",
+             json={"Username": "s1.long", "Password": long_vi, "FullName": "x", "Role": "admin"})
+    assert r.status_code == 400 and "byte" in r.get_json()["error"]
+    assert login(env, "s1.cust", long_vi).status_code == 401                    # không 500
+    assert env["client"].post("/api/auth/login", json={"username": 1, "password": ["x"]}).status_code == 400
+
+
+def test_customer_visibility_and_profile(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    org = env["state"]["s1_org"]
+    m = lambda method, p, **kw: call(env, "s1_mgr", method, p, **kw)
+    assert m("get", "/api/suppliers").status_code == 403
+    assert m("get", "/api/warehouses").status_code == 403
+    assert all("SupplierID" not in p and "UnitCost" not in p for p in m("get", "/api/products").get_json())
+    inv = m("get", "/api/inventory").get_json()
+    assert inv and all(set(i) == {"ProductID", "QuantityAvailable"} for i in inv)
+    assert len({i["ProductID"] for i in inv}) == len(inv)
+    assert m("post", "/api/organizations/members",
+             json={"Username": "s1.staff", "Password": PW1, "FullName": "NV"}).status_code == 201
+    _as(env, "s1_staff", "s1.staff")
+    body = {"ContactNumber": "0988", "Address": "Huế"}
+    assert call(env, "s1_staff", "put", f"/api/customers/{org}", json=body).status_code == 403
+    assert m("put", f"/api/customers/{org}", json=body).status_code == 200
+
+    def row(code):
+        return next(x for x in c("get", "/api/customers").get_json() if x["CustomerID"] == code)
+
+    assert c("put", f"/api/customers/{org}", json={"CustomerName": "Tên mới"}).status_code == 200
+    after = row(org)
+    assert (after["CustomerType"], after["TaxCode"], after["Address"]) == ("Business", "0900000009", "Huế")
+    # nâng cấp khách có sẵn thành tổ chức không xóa trường bỏ trống
+    assert c("post", "/api/customers", json={"CustomerID": "C-UP", "CustomerName": "Up", "ContactNumber": "1",
+                                             "Address": "giữ lại", "TaxCode": "0900000010"}).status_code == 201
+    assert c("post", "/api/organizations", json={"CustomerID": "C-UP", "OrganizationName": "Up Co",
+                                                 "TaxCode": "", "Address": ""}).status_code == 201
+    assert (row("C-UP")["TaxCode"], row("C-UP")["Address"]) == ("0900000010", "giữ lại")
+    assert c("put", f"/api/customers/{org}", json={"CustomerType": "Individual"}).status_code == 409
+
+
+def _cpr(env, who="s1_mgr"):
+    r = call(env, who, "post", "/api/customer-purchase-requests", json={"Items": [{"ProductID": "P-T1", "Quantity": 1}]})
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()["CPRID"]
+
+
+def _cpr_status(env, cpr):
+    return call(env, "admin", "get", f"/api/customer-purchase-requests/{cpr}").get_json()["Status"]
+
+
+def _cpr_set(env, who, cpr, status, **extra):
+    return call(env, who, "patch", f"/api/customer-purchase-requests/{cpr}/status", json={"Status": status, **extra})
+
+
+def test_cpr_is_never_stuck(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    boss = lambda m, p, **kw: call(env, "boss", m, p, **kw)
+    cpr = _cpr(env)
+    assert _cpr_set(env, "admin", cpr, "Approved").status_code == 200
+
+    def convert():
+        r = c("post", f"/api/customer-purchase-requests/{cpr}/convert")
+        assert r.status_code == 201, r.get_json()
+        return r.get_json()["OrderIDs"][0]
+
+    assert c("delete", f"/api/orders/{convert()}").status_code == 200
+    assert _cpr_status(env, cpr) == "Approved"
+    assert c("patch", f"/api/orders/{convert()}/status", json={"Status": "Rejected"}).status_code == 200
+    assert _cpr_status(env, cpr) == "Approved"
+    order = convert()
+    assert c("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"}).status_code == 403
+    assert boss("patch", f"/api/orders/{order}/status", json={"Status": "Accepted"}).status_code == 200
+    assert c("patch", f"/api/orders/{order}/status", json={"Status": "Cancelled"}).status_code == 200
+    assert _cpr_status(env, cpr) == "Approved"
+    assert _cpr_set(env, "admin", cpr, "Rejected", RejectReason="hết nhu cầu").status_code == 200
+    cpr2 = _cpr(env)
+    assert _cpr_set(env, "admin", cpr2, "Approved").status_code == 200
+    assert _cpr_set(env, "s1_mgr", cpr2, "Cancelled").status_code == 200
+
+
+def test_cancelled_po_reopens_pr_and_prices(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    boss = lambda m, p, **kw: call(env, "boss", m, p, **kw)
+    product = next(p for p in c("get", "/api/products").get_json() if p["ProductID"] == "P-T1")
+    body = {k: product[k] for k in ("ProductName", "Category", "UnitPrice", "SupplierID", "Unit", "Origin")}
+    assert c("put", "/api/products/P-T1", json={**body, "UnitCost": 70000}).status_code == 200
+    assert c("put", "/api/products/P-T1", json={**body, "UnitCost": None}).status_code == 200   # không xóa giá vốn
+    r = c("post", "/api/purchase-requisitions", json={"Items": [{"ProductID": "P-T1", "Quantity": 2}]})
+    prid = r.get_json()["PRID"]
+    assert boss("patch", f"/api/purchase-requisitions/{prid}/status", json={"Status": "Approved"}).status_code == 200
+    r = c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1"})
+    assert r.get_json()["Lines"] == [{"ProductID": "P-T1", "Quantity": 2, "UnitPrice": 70000.0,
+                                      "PriceSource": "SupplierCost"}]
+    assert c("patch", f"/api/purchase-orders/{r.get_json()['POID']}/status",
+             json={"Status": "Cancelled"}).status_code == 200
+    assert next(p for p in c("get", "/api/purchase-requisitions").get_json() if p["PRID"] == prid)["Status"] == "Approved"
+    assert c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1",
+                                                   "Items": [{"ProductID": "NOPE", "UnitPrice": 1}]}).status_code == 400
+    r = c("post", "/api/purchase-orders", json={"PRID": prid, "SupplierID": "S-T1",
+                                                "Items": [{"ProductID": "P-T1", "UnitPrice": 65000}]})
+    assert r.status_code == 201 and r.get_json()["TotalAmount"] == 130000.0
+    assert r.get_json()["Lines"][0]["PriceSource"] == "Request"
+
+
+def test_revenue_counts_completed_minus_returns(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    boss = lambda m, p, **kw: call(env, "boss", m, p, **kw)
+    revenue = lambda: c("get", "/api/dashboard/summary").get_json()["totals"]["Revenue"]
+    spend = lambda: call(env, "s1_mgr", "get", "/api/dashboard/org").get_json()["totals"]["TotalSpend"]
+    assert c("post", "/api/inventory/adjust", json={"InventoryID": env["state"]["inv_id"], "NewQuantity": 20,
+                                                    "Reason": "Nhập thêm"}).status_code == 200
+    before = revenue()
+    r = c("post", "/api/orders", json={"OrderDate": "2026-03-01", "ProductID": "P-T1", "Quantity": 4,
+                                       "CustomerID": env["state"]["s1_org"]})
+    order = r.get_json()["OrderID"]
+    assert revenue() == before and spend() == 0                    # Pending chưa là doanh thu
+    for status in ("Accepted", "Completed"):
+        assert boss("patch", f"/api/orders/{order}/status", json={"Status": status}).status_code == 200
+    assert revenue() == before + 400000 and spend() == 400000
+    r = c("post", "/api/returns", json={"OriginalOrderID": order, "Quantity": 1, "Reason": "lỗi"})
+    rid = r.get_json()["ReturnID"]
+    assert c("patch", f"/api/returns/{rid}/status", json={"Status": "Approved"}).status_code == 403    # tự duyệt
+    assert boss("patch", f"/api/returns/{rid}/status", json={"Status": "Approved"}).status_code == 200
+    assert c("post", f"/api/returns/{rid}/receive", json={}).status_code == 200
+    assert revenue() == before + 300000 and spend() == 300000
+    ret = next(x for x in c("get", "/api/returns").get_json() if x["ReturnID"] == rid)
+    assert ret["RefundStatus"] == "Pending"
+
+
+def test_deleted_customer_cannot_trade(env):
+    c = lambda m, p, **kw: call(env, "admin", m, p, **kw)
+    boss = lambda m, p, **kw: call(env, "boss", m, p, **kw)
+    r = env["client"].post("/api/auth/customer-login", json={"customer_id": "C-S1", "password": PW1})
+    env["state"]["s1_cust"] = r.get_json()["access_token"]
+    order_body = {"OrderDate": "2026-03-02", "ProductID": "P-T1"}
+    pending = call(env, "s1_cust", "post", "/api/orders", json=order_body).get_json()["OrderID"]
+    assert c("delete", "/api/customers/C-S1").status_code == 200
+    assert call(env, "s1_cust", "post", "/api/orders", json=order_body).status_code == 403
+    assert login(env, "s1.cust", PW1).status_code == 403
+    assert env["client"].post("/api/auth/customer-login",
+                              json={"customer_id": "C-S1", "password": PW1}).status_code == 403
+    assert c("post", "/api/orders", json={**order_body, "CustomerID": "C-S1"}).status_code == 404
+    assert boss("patch", f"/api/orders/{pending}/status", json={"Status": "Accepted"}).status_code == 409
+    assert c("patch", f"/api/orders/{pending}/status", json={"Status": "Cancelled"}).status_code == 200
+
+    org = env["state"]["s1_org"]
+    cpr = _cpr(env)
+    assert _cpr_set(env, "admin", cpr, "Approved").status_code == 200
+    assert c("delete", f"/api/customers/{org}").status_code == 200
+    assert c("post", f"/api/customer-purchase-requests/{cpr}/convert").status_code == 409
+    assert call(env, "s1_mgr", "get", "/api/orders").status_code == 403
+    assert c("put", f"/api/organizations/{org}", json={"Status": "Active"}).status_code == 404
+    assert _new_user(env, "s1.ghost", "org_manager", CustomerID=org).status_code == 404
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("post", "/api/suppliers", [1, 2]),
+    ("post", "/api/suppliers", {"SupplierID": "x" * 200, "SupplierName": "n", "ContactNumber": "1", "Location": "l"}),
+    ("post", "/api/suppliers", {"SupplierID": {"a": 1}, "SupplierName": "n", "ContactNumber": "1", "Location": "l"}),
+    ("post", "/api/warehouses", {"WarehouseID": "W-BIG", "WarehouseName": "n", "Location": "l", "Capacity": 10 ** 30}),
+    ("post", "/api/warehouses", {"WarehouseID": "W-DEC", "WarehouseName": "n", "Location": "l", "Capacity": 1.9}),
+    ("post", "/api/orders", {"OrderDate": "2026-02-31", "ProductID": "P-T1", "CustomerID": "ORG-T1"}),
+    ("post", "/api/orders", {"OrderDate": "2026-02-01", "ProductID": "P-T1", "CustomerID": "ORG-T1", "Quantity": 1.9}),
+    ("post", "/api/orders", {"OrderDate": "2026-02-01", "ProductID": "P-T1", "CustomerID": "ORG-T1", "Bill": 1e14}),
+    ("post", "/api/products", {"ProductID": "P-BIG", "ProductName": "n", "Category": "c", "UnitPrice": "1e40",
+                               "SupplierID": "S-T1"}),
+    ("post", "/api/purchase-orders", {"SupplierID": "S-T1", "Items": [{"ProductID": "P-T1", "Quantity": 10 ** 9,
+                                                                       "UnitPrice": 10 ** 12}]}),
+    ("post", "/api/purchase-orders", {"SupplierID": "S-T1", "Items": "abc"}),
+    ("post", "/api/purchase-requisitions", {"Items": [{"ProductID": "P-T1", "Quantity": "2.5"}]}),
+])
+def test_bad_input_is_400(env, method, path, body):
+    r = call(env, "admin", method, path, json=body)
+    assert r.status_code == 400, (r.status_code, r.get_json())
+
+
+def test_migrations_are_recorded_once(env):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import migrate
+    versions = [v for v, _ in migrate.list_migrations()]
+    conn = env["get_connection"]()
+    try:
+        migrate.migrate(conn, out=lambda *_: None)
+        assert migrate.migrate(conn, out=lambda *_: None) == []
+    finally:
+        conn.close()
+    assert [r["version"] for r in sql(env, "SELECT version FROM schema_version ORDER BY version")] == versions
+
+
+def test_invariants_after_stage1(env):
+    assert sql(env, "SELECT * FROM v_stock_reconciliation WHERE drift <> 0") == []
+    assert sql(env, "SELECT * FROM v_sod_violations") == []

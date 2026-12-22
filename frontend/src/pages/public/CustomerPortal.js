@@ -8,6 +8,7 @@ import {
   TableHeader, ColdStartBanner, askConfirm, showToast,
 } from "../../components/ui";
 import { ReturnModal } from "../../components/orders/ReturnModal";
+import { ChangePasswordModal } from "../../components/account/ChangePasswordModal";
 import { productSummary } from "../../utils/orders";
 
 export const CustomerPortal = ({ onBack }) => {
@@ -36,6 +37,7 @@ export const CustomerPortal = ({ onBack }) => {
   const [loadingReturns, setLoadingReturns] = useState(false);
   const [returnTarget, setReturnTarget] = useState(null);
   const inFlightRef = useRef(new Set());
+  const [changingPassword, setChangingPassword] = useState(false);
 
   const handleLogin = async () => {
     if (!customerId.trim()) { setLoginErr("Vui lòng nhập mã khách hàng."); return; }
@@ -226,6 +228,7 @@ export const CustomerPortal = ({ onBack }) => {
           <div style={{ width: 38, height: 38, background: "var(--primary)", color: "var(--primary-fg)", borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, fontWeight: 700 }} aria-hidden="true">
             {customer?.CustomerName?.charAt(0) || "?"}
           </div>
+          <button type="button" className="btn-ghost" onClick={() => setChangingPassword(true)}>Đổi mật khẩu</button>
           <button type="button" className="btn-danger" onClick={onBack}>Đăng xuất</button>
         </div>
       </header>
@@ -297,6 +300,7 @@ export const CustomerPortal = ({ onBack }) => {
                           id={`qty-${p.ProductID}`}
                           type="number"
                           min={1}
+                          step={1}
                           max={outOfStock ? undefined : available}
                           value={qty}
                           disabled={outOfStock || isRequesting}
@@ -385,7 +389,7 @@ export const CustomerPortal = ({ onBack }) => {
               <GlassCard style={{ padding: 0, overflow: "hidden" }}>
                 <div style={{ overflowX: "auto" }}>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                    <TableHeader cols={["Mã yêu cầu", "Đơn gốc", "Sản phẩm", "SL", "Lý do", "Hoàn tiền", "Trạng thái"]} />
+                    <TableHeader cols={["Mã yêu cầu", "Đơn gốc", "Sản phẩm", "SL", "Lý do", "Số tiền cần hoàn", "Trạng thái"]} />
                     <tbody>
                       {returns.map(r => (
                         <tr key={r.ReturnID} className="trow" style={{ borderBottom: "1px solid var(--border)" }}>
@@ -394,7 +398,9 @@ export const CustomerPortal = ({ onBack }) => {
                           <td style={{ padding: "12px 16px", fontWeight: 600 }}>{r.ProductName}</td>
                           <td className="tabular-nums" style={{ padding: "12px 16px", textAlign: "right" }}>{r.Quantity} {r.Unit || ""}</td>
                           <td style={{ padding: "12px 16px", color: "var(--text-muted)", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.Reason}>{r.Reason}</td>
-                          <td className="tabular-nums" style={{ padding: "12px 16px", textAlign: "right", fontWeight: 600 }}>{r.Status === "Approved" ? fmtVnd(r.RefundAmount) : "—"}</td>
+                          <td className="tabular-nums" style={{ padding: "12px 16px", textAlign: "right", fontWeight: 600 }}>{["Approved", "Received"].includes(r.Status) ? fmtVnd(r.RefundAmount) : "—"}
+                            {r.RefundStatus === "Pending" && ["Approved", "Received"].includes(r.Status) && <div style={{ fontSize: 10, color: "var(--status-warning-fg)", fontWeight: 400 }}>Chờ hoàn tiền</div>}
+                          </td>
                           <td style={{ padding: "12px 16px" }}><StatusBadge status={r.Status} /></td>
                         </tr>
                       ))}
@@ -436,6 +442,8 @@ export const CustomerPortal = ({ onBack }) => {
           </div>
         )}
       </main>
+
+      {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} onDone={onBack} />}
 
       {returnTarget && (
         <ReturnModal

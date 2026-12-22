@@ -59,7 +59,7 @@ export const OrgRequests = ({ role }) => {
   };
 
   const canCancel = (r) =>
-    (role === "org_manager" && ["Draft", "Submitted"].includes(r.Status)) ||
+    (role === "org_manager" && ["Draft", "Submitted", "Approved"].includes(r.Status)) ||
     (role === "org_staff" && r.Status === "Draft");
 
   const filtered = data.filter(r => !status || r.Status === status);

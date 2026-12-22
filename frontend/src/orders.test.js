@@ -40,10 +40,10 @@ describe("hợp đồng payload với backend", () => {
     expect(allowed(name)).toEqual(expect.arrayContaining(keys));
   });
 
-  test("giữ loại khách hàng, MST và tồn kho bằng 0; bỏ mã đơn trống", () => {
+  test("giữ loại khách hàng, MST và tồn kho bằng 0; không gửi mã đơn", () => {
     expect(customerUpdatePayload({ CustomerType: "Business", TaxCode: "01" })).toMatchObject({ CustomerType: "Business", TaxCode: "01" });
     expect(inventoryUpdatePayload({ QuantityAvailable: 0 })).toHaveProperty("QuantityAvailable", 0);
-    expect(orderCreatePayload({ OrderID: "  " })).not.toHaveProperty("OrderID");
+    expect(orderCreatePayload({ OrderID: "ORD-9" })).not.toHaveProperty("OrderID");
   });
 
   test("tên loại giao dịch kho khớp schema_v2.sql", () => {

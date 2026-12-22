@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { Accounts } from "./pages/admin/Accounts";
+import { ChangePasswordModal } from "./components/account/ChangePasswordModal";
 import { useTableView, SortableHeader, TablePager } from "./utils/tableView";
 import { CSVLink } from "react-csv";
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
@@ -12,7 +14,7 @@ import { fmtVnd, catVi, unitVi, CATS, CAT_GRAD, STATUS_VI, TXN_VI } from "./util
 import {
   GlassCard, Card3D, GlassInput, GlassSelect, Label, IdBadge, Spinner,
   askConfirm, showToast, ToastContainer, EmptyState, SkeletonRow, SkeletonCard,
-  TableHeader, Modal, CustomTooltip, StatusBadge, StarRating,
+  TableHeader, Modal, CustomTooltip, StatusBadge, StarRating, isOwnDocument, SelfApprovalHint,
 } from "./components/ui";
 import { StatCard } from "./components/data/StatCard";
 import { PageHeader } from "./components/layout/PageHeader";
@@ -237,11 +239,9 @@ const Dashboard = () => {
 
   if (loading) return <Spinner />;
   const { s, p, c, o, inv, wh } = all;
-  const totalBill = o.filter(x => x.Status === "Accepted").reduce((a,x) => a + parseFloat(x.Bill), 0);
   const lowStock = inv.filter(i => i.QuantityAvailable < 50);
   const pendingOrders = o.filter(x => x.Status === "Pending");
   const T = summary?.totals || {};
-  const totalRevenue = T.Revenue !== undefined ? T.Revenue : totalBill;
   const pendingWorkflow = (T.PendingPR || 0) + (T.PendingCPR || 0) + (T.PendingReturns || 0) + (T.OpenPOs || 0);
 
   const pieColors = ["#C81E1E","#2563EB","#0891B2","#7C3AED","#64748B"];
@@ -250,7 +250,7 @@ const Dashboard = () => {
   inv.forEach(i => {
     const prod = p.find(x => x.ProductID === i.ProductID);
     const k = catVi(prod?.Category);
-    fallbackCatValue[k] = (fallbackCatValue[k] || 0) + Number(i.QuantityAvailable || 0) * Number(prod?.UnitPrice || 0);
+    fallbackCatValue[k] = (fallbackCatValue[k] || 0) + Number(i.QuantityAvailable || 0) * Number(prod?.UnitCost ?? prod?.UnitPrice ?? 0);
   });
   const apiCatValue = (summary?.inventoryByCategory || []).map(r => ({ name: catVi(r.Category), value: Number(r.Value) || 0 }));
   const pieData = apiCatValue.length ? apiCatValue : Object.entries(fallbackCatValue).map(([name, value]) => ({ name, value }));
@@ -314,12 +314,12 @@ const Dashboard = () => {
         <StatCard label="Nhà cung cấp"   value={T.SupplierCount ?? s.length} sub="đã đăng ký"          gradient="#C81E1E,#FFCD00" />
         <StatCard label="Sản phẩm"    value={T.ProductCount ?? p.length} sub="trong danh mục"          gradient="#FFCD00,#B71C1C" />
         <StatCard label="Khách hàng"   value={T.CustomerCount ?? c.length} sub={`${T.OrganizationCount ?? 0} tổ chức`} gradient="#FFE082,#C81E1E" />
-        <StatCard label="Tổng doanh thu" value={fmtVnd(totalRevenue)} sub="đơn hợp lệ" gradient="#FF8F00,#FFCD00" />
+        <StatCard label="Tổng doanh thu" value={T.Revenue !== undefined ? fmtVnd(T.Revenue) : "—"} sub="đơn hoàn tất, trừ hàng trả" gradient="#FF8F00,#FFCD00" />
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:16, marginBottom:24 }}>
         <StatCard label="Tồn kho" value={(T.InventoryUnits ?? inv.reduce((a,i)=>a+Number(i.QuantityAvailable||0),0)).toLocaleString('vi-VN')} sub="đơn vị trong kho" gradient="#0EA5E9,#22D3EE" />
-        <StatCard label="Giá trị tồn kho" value={fmtVnd(T.InventoryValue || 0)} sub="theo giá bán" gradient="#10B981,#34D399" />
+        <StatCard label="Giá trị tồn kho" value={fmtVnd(T.InventoryValue || 0)} sub="theo giá vốn" gradient="#10B981,#34D399" />
         <StatCard label="Tồn thấp" value={T.LowStockCount ?? lowStock.length} sub="mặt hàng dưới ngưỡng" gradient="#F59E0B,#FBBF24" />
         <StatCard label="Người dùng tổ chức" value={T.OrgUserCount ?? 0} sub="org_manager + org_staff" gradient="#8B5CF6,#A78BFA" />
       </div>
@@ -638,6 +638,7 @@ const Products = () => {
                 </GlassSelect>
               </div>
               <div><Label>ĐƠN GIÁ (VNĐ)</Label><GlassInput type="number" value={form.UnitPrice||0} onChange={e=>setForm({...form,UnitPrice:+e.target.value})} /></div>
+              <div><Label>GIÁ MUA (VNĐ)</Label><GlassInput type="number" min={0} value={form.UnitCost ?? ""} onChange={e=>setForm({...form,UnitCost:e.target.value === "" ? "" : +e.target.value})} placeholder="Giá của nhà cung cấp ưu tiên" /></div>
               <div><Label>ĐƠN VỊ TÍNH</Label><GlassInput value={form.Unit||"Cái"} onChange={e=>setForm({...form,Unit:e.target.value})} placeholder="VD: Cái, Chiếc, Thùng, Bao..." /></div>
               <div><Label>XUẤT XỨ</Label><GlassInput value={form.Origin||"Việt Nam"} onChange={e=>setForm({...form,Origin:e.target.value})} placeholder="VD: Việt Nam, Nhật Bản..." /></div>
               <div><Label>NHÀ CUNG CẤP</Label>
@@ -881,7 +882,7 @@ const Inventory = () => {
                 {warehouses.map(w=><option key={w.WarehouseID} value={w.WarehouseID}>{w.WarehouseName}</option>)}
               </GlassSelect>
             </div>
-            <div><Label>SỐ LƯỢNG TỒN</Label><GlassInput type="number" value={form.QuantityAvailable||0} onChange={e=>setForm({...form,QuantityAvailable:+e.target.value})} /></div>
+            <div><Label>SỐ LƯỢNG TỒN</Label><GlassInput type="number" min={0} step={1} value={form.QuantityAvailable||0} onChange={e=>setForm({...form,QuantityAvailable:+e.target.value})} /></div>
             <div style={{ display:"flex", gap:10, marginTop:4 }}>
               <button className="btn-primary" onClick={save}>Lưu</button>
               <button className="btn-ghost" onClick={()=>setModal(null)}>Hủy</button>
@@ -937,6 +938,7 @@ const Inventory = () => {
 
 // ══ CUSTOMERS ════════════════════════════════════════════════════════════════
 const Customers = () => {
+  const navigate = useNavigate();
   const [data, setData]     = useState([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal]   = useState(null);
@@ -981,7 +983,8 @@ const Customers = () => {
                 <div style={{ fontFamily:"var(--font-head)", fontSize:17, fontWeight:600, marginBottom:6 }}>{c.CustomerName}</div>
                 <div style={{ fontSize:12, color:"var(--muted)", marginBottom:4 }}>{c.ContactNumber}</div>
                 <div style={{ fontSize:12, color:"var(--muted)", marginBottom:16 }}>{c.Address}</div>
-                <div style={{ display:"flex", gap:8 }}>
+                <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+                  <button className="btn-ghost" onClick={()=>navigate(`/users?customer=${encodeURIComponent(c.CustomerID)}`)} style={{ fontSize:12, padding:"5px 12px" }}>Cấp tài khoản</button>
                   <button className="btn-ghost" onClick={()=>{setForm({...c});setModal("edit");}} style={{ fontSize:12, padding:"5px 12px" }}>Sửa</button>
                   <button className="btn-danger" onClick={()=>setDelTarget({id:c.CustomerID,name:c.CustomerName})} style={{ fontSize:12, padding:"5px 12px" }}>Xóa</button>
                 </div>
@@ -1032,7 +1035,7 @@ const Customers = () => {
 };
 
 // ══ ORDERS ════════════════════════════════════════════════════════════════════
-const Orders = ({ refreshPending, role }) => {
+const Orders = ({ refreshPending, role, userId }) => {
   const isOrgView = ORG_ROLE_IDS.includes(role);
   const [data, setData]         = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -1061,6 +1064,23 @@ const Orders = ({ refreshPending, role }) => {
     }).catch(e=>{showToast(e.message||'Không tải được đơn hàng.','error');setLoading(false);});
   },[refreshPending, isOrgView]);
   useEffect(()=>{load();},[load]);
+
+  const activeCustomers = customers.filter(c => c.Status !== "Inactive");
+
+  // Đơn giá x số lượng; người dùng vẫn sửa được ô Số tiền sau đó.
+  const priced = (next) => {
+    const prod = products.find(p => p.ProductID === next.ProductID);
+    const bill = prod ? Math.round(parseFloat(prod.UnitPrice) * next.Quantity) : (next.Bill || 0);
+    return { ...next, Bill: bill, VatAmount: Math.round(bill * (next.VatRate || 10) / 100) };
+  };
+
+  const openAdd = () => {
+    setForm(priced({
+      CustomerID: activeCustomers[0]?.CustomerID || "", ProductID: products[0]?.ProductID || "",
+      Quantity: 1, VatRate: 10, OrderDate: new Date().toISOString().slice(0, 10), Status: "Pending",
+    }));
+    setModal("add");
+  };
 
   const save = async () => {
     try {
@@ -1143,7 +1163,12 @@ const Orders = ({ refreshPending, role }) => {
         crumb="ĐƠN HÀNG"
         title="Đơn hàng"
         sub={`${data.length} tổng đơn hàng${pendingCount > 0 ? ` · ${pendingCount} chờ duyệt` : ''}`}
-        action={exportBtn}
+        action={isOrgView ? exportBtn : (
+          <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
+            {exportBtn}
+            <button className="btn-primary" onClick={openAdd} disabled={loading}>+ Thêm đơn hàng</button>
+          </div>
+        )}
       />
 
       <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginBottom:16 }}>
@@ -1226,7 +1251,8 @@ const Orders = ({ refreshPending, role }) => {
                         <span style={{ color:"var(--muted-2)", fontSize:12 }}>—</span>
                       ) : (
                         <div style={{ display:"flex", gap:6 }}>
-                          {orderActions(o).map(action => {
+                          {isOwnDocument(o.CreatedByUserID, userId) && orderActions(o).includes("accept") && <SelfApprovalHint />}
+                          {orderActions(o).filter(a => a !== "accept" || !isOwnDocument(o.CreatedByUserID, userId)).map(action => {
                             const small = { padding:"5px 10px", fontSize:12 };
                             switch (action) {
                               case "accept": return <button key={action} onClick={()=>updateStatus(o.OrderID,"Accepted")} style={{ background:"#DCFCE7", border:"1px solid #BBF7D0", color:"#166534", cursor:"pointer", borderRadius:8, ...small, fontFamily:"var(--font-body)" }}>✓ Chấp nhận</button>;
@@ -1253,33 +1279,19 @@ const Orders = ({ refreshPending, role }) => {
       {modal && (
         <Modal title={modal==="add"?"Đơn hàng mới":"Sửa đơn hàng"} onClose={()=>setModal(null)}>
           <div style={{ display:"grid", gap:14 }}>
-            {modal==="add" && <div><Label>MÃ ĐƠN HÀNG (KHÔNG BẮT BUỘC)</Label><GlassInput value={form.OrderID||""} onChange={e=>setForm({...form,OrderID:e.target.value})} placeholder="Để trống để tự sinh" /></div>}
             <div><Label>KHÁCH HÀNG</Label>
               <GlassSelect value={form.CustomerID} onChange={e=>setForm({...form,CustomerID:e.target.value})} style={{width:"100%"}}>
-                {customers.map(c=><option key={c.CustomerID} value={c.CustomerID}>{c.CustomerName}</option>)}
+                {(modal==="add" ? activeCustomers : customers).map(c=><option key={c.CustomerID} value={c.CustomerID}>{c.CustomerName}</option>)}
               </GlassSelect>
             </div>
             <div><Label>SẢN PHẨM</Label>
-              <GlassSelect value={form.ProductID} onChange={e=>{
-                const pid=e.target.value;
-                const prod=products.find(p=>p.ProductID===pid);
-                const qty=form.Quantity||1;
-                const bill = prod?Math.round(parseFloat(prod.UnitPrice)*qty):form.Bill;
-                const vatRate = form.VatRate || 10;
-                setForm({...form,ProductID:pid,Bill:bill,VatAmount:Math.round(bill*vatRate/100)});
-              }} style={{width:"100%"}}>
+              <GlassSelect value={form.ProductID} onChange={e=>setForm(priced({...form,ProductID:e.target.value,Quantity:form.Quantity||1}))} style={{width:"100%"}}>
                 {products.map(p=><option key={p.ProductID} value={p.ProductID}>{p.ProductName}</option>)}
               </GlassSelect>
               {form.ProductID && <div style={{fontSize:11,color:'#B45309',marginTop:5}}>Tự động tính từ đơn giá × số lượng — chỉnh lại bên dưới nếu cần.</div>}
             </div>
             <div><Label>NGÀY ĐẶT HÀNG</Label><GlassInput type="date" value={form.OrderDate||""} onChange={e=>setForm({...form,OrderDate:e.target.value})} /></div>
-            <div><Label>SỐ LƯỢNG</Label><GlassInput type="number" min={1} value={form.Quantity||1} onChange={e=>{
-              const qty=Math.max(1, parseInt(e.target.value,10)||1);
-              const prod=products.find(p=>p.ProductID===form.ProductID);
-              const bill = prod?Math.round(parseFloat(prod.UnitPrice)*qty):(form.Bill||0);
-              const vatRate = form.VatRate || 10;
-              setForm({...form,Quantity:qty,Bill:bill,VatAmount:Math.round(bill*vatRate/100)});
-            }} /></div>
+            <div><Label>SỐ LƯỢNG</Label><GlassInput type="number" min={1} step={1} value={form.Quantity||1} onChange={e=>setForm(priced({...form,Quantity:Math.max(1, parseInt(e.target.value,10)||1)}))} /></div>
             <div><Label>SỐ TIỀN (VNĐ)</Label><GlassInput type="number" value={form.Bill||0} onChange={e=>setForm({...form,Bill:+e.target.value})} /></div>
             <div><Label>TRẠNG THÁI</Label>
               <div style={{ padding: "9px 12px", borderRadius: 8, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)", fontSize: 13, color: "var(--muted)" }}>
@@ -1322,6 +1334,22 @@ const Orders = ({ refreshPending, role }) => {
   );
 };
 
+// Ô đơn giá PO: chỉ điền giá mua của đúng nhà cung cấp; không có thì để trống cho server chọn (K11).
+const supplierCost = (product, supplierId) =>
+  product && product.UnitCost != null && product.SupplierID === supplierId ? String(product.UnitCost) : "";
+
+const listPriceWarning = (res) => {
+  const skus = (res?.Lines || []).filter(l => l.PriceSource === "ListPrice").map(l => l.ProductID);
+  return skus.length ? `Đơn ${res.POID}: ${skus.join(", ")} chưa có giá mua nên đang dùng giá bán niêm yết. Hãy kiểm tra lại.` : "";
+};
+
+const PriceWarning = ({ text, onClose }) => text ? (
+  <div role="alert" style={{ display:"flex", justifyContent:"space-between", gap:12, alignItems:"center", background:"var(--status-warning-bg)", border:"1px solid var(--status-warning-border)", color:"var(--status-warning-fg)", borderRadius:8, padding:"10px 14px", marginBottom:16, fontSize:13 }}>
+    <span>{text}</span>
+    <button type="button" className="btn-ghost" onClick={onClose} style={{ padding:"4px 10px", fontSize:12 }}>Đã hiểu</button>
+  </div>
+) : null;
+
 // ══ PURCHASE ORDERS (V2) ══════════════════════════════════════════════════════
 const PurchaseOrders = () => {
   const [data, setData] = useState([]);
@@ -1333,6 +1361,7 @@ const PurchaseOrders = () => {
   const [form, setForm] = useState({});
   const [receiptTarget, setReceiptTarget] = useState(null);
   const [receiptForm, setReceiptForm] = useState({ WarehouseID: "", Notes: "", Lines: {} });
+  const [priceWarning, setPriceWarning] = useState("");
 
   const load = useCallback(() => {
     setLoading(true);
@@ -1348,7 +1377,7 @@ const PurchaseOrders = () => {
       SupplierID: suppliers[0]?.SupplierID || '',
       ProductID: firstProduct?.ProductID || '',
       Quantity: 1,
-      UnitPrice: Number(firstProduct?.UnitPrice) || 0,
+      UnitPrice: supplierCost(firstProduct, suppliers[0]?.SupplierID),
       OrderDate: new Date().toISOString().slice(0, 10),
     });
     setModal(true);
@@ -1357,12 +1386,14 @@ const PurchaseOrders = () => {
   const save = async () => {
     if (!form.SupplierID || !form.ProductID) { showToast('Chọn nhà cung cấp và sản phẩm.', 'error'); return; }
     const quantity = parseInt(form.Quantity, 10);
+    const hasPrice = String(form.UnitPrice ?? "") !== "";
     const unitPrice = Number(form.UnitPrice);
     if (!quantity || quantity < 1) { showToast('Số lượng phải lớn hơn 0.', 'error'); return; }
-    if (Number.isNaN(unitPrice) || unitPrice < 0) { showToast('Đơn giá không hợp lệ.', 'error'); return; }
+    if (hasPrice && (Number.isNaN(unitPrice) || unitPrice < 0)) { showToast('Đơn giá không hợp lệ.', 'error'); return; }
     try {
-      await apiPost('/purchase-orders', { ...form, Quantity: quantity, UnitPrice: unitPrice });
+      const res = await apiPost('/purchase-orders', { ...form, Quantity: quantity, UnitPrice: hasPrice ? unitPrice : undefined });
       showToast('Đã tạo đơn mua hàng.');
+      setPriceWarning(listPriceWarning(res));
       setModal(false); load();
     } catch (e) { showToast(e.message || 'Tạo đơn mua hàng thất bại.', 'error'); }
   };
@@ -1418,6 +1449,7 @@ const PurchaseOrders = () => {
         sub={`${data.length} đơn mua · ${openCount} chờ gửi/nhập kho · Đã nhập đủ: ${fmtVnd(receivedValue)}`}
         action={addBtn}
       />
+      <PriceWarning text={priceWarning} onClose={()=>setPriceWarning("")} />
       {loading ? (
         <GlassCard style={{ padding:0, overflow:'hidden' }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : data.length === 0 ? (
@@ -1479,25 +1511,25 @@ const PurchaseOrders = () => {
         <Modal title="Tạo đơn mua hàng" onClose={()=>setModal(false)}>
           <div style={{ display:"grid", gap:14 }}>
             <div><Label>NHÀ CUNG CẤP</Label>
-              <GlassSelect value={form.SupplierID} onChange={e=>setForm({...form,SupplierID:e.target.value})} style={{width:"100%"}}>
+              <GlassSelect value={form.SupplierID} onChange={e=>setForm({...form,SupplierID:e.target.value,UnitPrice:supplierCost(products.find(p=>p.ProductID===form.ProductID), e.target.value)})} style={{width:"100%"}}>
                 {suppliers.map(s=><option key={s.SupplierID} value={s.SupplierID}>{s.SupplierName}</option>)}
               </GlassSelect>
             </div>
             <div><Label>SẢN PHẨM</Label>
               <GlassSelect value={form.ProductID} onChange={e=>{
                 const prod = products.find(p=>p.ProductID===e.target.value);
-                setForm({...form, ProductID:e.target.value, UnitPrice:Number(prod?.UnitPrice)||0});
+                setForm({...form, ProductID:e.target.value, UnitPrice:supplierCost(prod, form.SupplierID)});
               }} style={{width:"100%"}}>
                 {products.map(p=><option key={p.ProductID} value={p.ProductID}>{p.ProductName}</option>)}
               </GlassSelect>
             </div>
             <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12 }}>
-              <div><Label>SỐ LƯỢNG</Label><GlassInput type="number" min={1} value={form.Quantity||1} onChange={e=>setForm({...form,Quantity:e.target.value})} /></div>
-              <div><Label>ĐƠN GIÁ (VNĐ)</Label><GlassInput type="number" min={0} value={form.UnitPrice||0} onChange={e=>setForm({...form,UnitPrice:e.target.value})} /></div>
+              <div><Label>SỐ LƯỢNG</Label><GlassInput type="number" min={1} step={1} value={form.Quantity||1} onChange={e=>setForm({...form,Quantity:e.target.value})} /></div>
+              <div><Label>ĐƠN GIÁ (VNĐ)</Label><GlassInput type="number" min={0} value={form.UnitPrice ?? ""} placeholder="Theo giá mặc định" onChange={e=>setForm({...form,UnitPrice:e.target.value})} /></div>
             </div>
             <div><Label>NGÀY ĐẶT</Label><GlassInput type="date" value={form.OrderDate||""} onChange={e=>setForm({...form,OrderDate:e.target.value})} /></div>
             <div style={{ background:"var(--surface-subtle)", border:"1px solid var(--border)", borderRadius:10, padding:"10px 14px", fontSize:13, color:"var(--text-secondary)" }}>
-              Tổng tiền: <strong style={{ color:"var(--text)" }}>{fmtVnd((parseInt(form.Quantity,10)||0) * (Number(form.UnitPrice)||0))}</strong>
+              Tổng tiền: <strong style={{ color:"var(--text)" }}>{String(form.UnitPrice ?? "") === "" ? "tính theo giá mặc định khi lưu" : fmtVnd((parseInt(form.Quantity,10)||0) * (Number(form.UnitPrice)||0))}</strong>
             </div>
             <div style={{ display:"flex", gap:10, marginTop:4 }}>
               <button className="btn-primary" onClick={save}>Lưu đơn mua</button>
@@ -1532,7 +1564,7 @@ const PurchaseOrders = () => {
                         <div style={{ fontWeight:600, fontSize:13 }}>{it.ProductName}</div>
                         <div style={{ fontSize:11, color:"var(--muted)" }}>Đặt {it.Quantity} · đã nhận {it.ReceivedQuantity||0} · còn {Math.max(remaining,0)}</div>
                       </div>
-                      <GlassInput type="number" min={0} max={Math.max(remaining,0)} disabled={remaining<=0}
+                      <GlassInput type="number" min={0} step={1} max={Math.max(remaining,0)} disabled={remaining<=0}
                         value={receiptForm.Lines[it.ProductID] ?? ""}
                         onChange={e=>setReceiptForm({...receiptForm, Lines:{...receiptForm.Lines, [it.ProductID]: e.target.value}})} />
                     </div>
@@ -1556,7 +1588,8 @@ const PurchaseOrders = () => {
 };
 
 // ══ PURCHASE REQUISITIONS (V3) ════════════════════════════════════════════════
-const PurchaseRequisitions = () => {
+const PurchaseRequisitions = ({ userId }) => {
+  const [priceWarning, setPriceWarning] = useState("");
   const [data, setData] = useState([]);
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -1617,19 +1650,29 @@ const PurchaseRequisitions = () => {
       SupplierID: suppliers[0]?.SupplierID || "",
       OrderDate: new Date().toISOString().slice(0, 10),
       WarehouseID: pr.WarehouseID || warehouses[0]?.WarehouseID || "",
+      Prices: supplierPrices(pr, suppliers[0]?.SupplierID),
     });
   };
 
+  const supplierPrices = (pr, supplierId) => Object.fromEntries(
+    (pr.Items || []).map(it => [it.ProductID, supplierCost(products.find(p => p.ProductID === it.ProductID), supplierId)])
+  );
+
   const createPO = async () => {
     if (!poForm.SupplierID) { showToast('Chọn nhà cung cấp.', 'error'); return; }
+    const prices = Object.entries(poForm.Prices || {}).filter(([, v]) => String(v) !== "")
+      .map(([ProductID, v]) => ({ ProductID, UnitPrice: Number(v) }));
+    if (prices.some(p => Number.isNaN(p.UnitPrice) || p.UnitPrice < 0)) { showToast('Đơn giá không hợp lệ.', 'error'); return; }
     try {
       const res = await apiPost('/purchase-orders', {
         PRID: poTarget.PRID,
+        Items: prices.length ? prices : undefined,
         SupplierID: poForm.SupplierID,
         OrderDate: poForm.OrderDate,
         WarehouseID: poForm.WarehouseID || undefined,
       });
       showToast(`Đã tạo đơn mua ${res.POID} từ ${poTarget.PRID}.`);
+      setPriceWarning(listPriceWarning(res));
       setPoTarget(null); load();
     } catch (e) { showToast(e.message || 'Tạo đơn mua thất bại.', 'error'); }
   };
@@ -1646,6 +1689,7 @@ const PurchaseRequisitions = () => {
         sub={`${data.length} yêu cầu${pendingCount > 0 ? ` · ${pendingCount} chờ duyệt` : ""}`}
         action={addBtn}
       />
+      <PriceWarning text={priceWarning} onClose={()=>setPriceWarning("")} />
       {loading ? (
         <GlassCard style={{ padding:0, overflow:'hidden' }}><table style={{ width:'100%', borderCollapse:'collapse' }}><tbody>{[1,2,3].map(i=><SkeletonRow key={i}/>)}</tbody></table></GlassCard>
       ) : data.length === 0 ? (
@@ -1673,7 +1717,9 @@ const PurchaseRequisitions = () => {
                   <td style={{ padding:"12px 16px" }}>
                     {pr.Status === "Pending_Approval" ? (
                       <div style={{ display:"flex", gap:8 }}>
-                        <button className="btn-primary" onClick={()=>decide(pr, "Approved")} style={{ padding:"5px 12px", fontSize:12 }}>Duyệt</button>
+                        {isOwnDocument(pr.CreatedByUserID, userId)
+                          ? <SelfApprovalHint />
+                          : <button className="btn-primary" onClick={()=>decide(pr, "Approved")} style={{ padding:"5px 12px", fontSize:12 }}>Duyệt</button>}
                         <button className="btn-danger" onClick={()=>decide(pr, "Rejected")} style={{ padding:"5px 12px", fontSize:12 }}>Từ chối</button>
                       </div>
                     ) : pr.Status === "Approved" ? (
@@ -1701,7 +1747,7 @@ const PurchaseRequisitions = () => {
                     <GlassSelect value={line.ProductID} onChange={e=>setLine(idx,{ProductID:e.target.value})} style={{width:"100%"}}>
                       {products.map(p=><option key={p.ProductID} value={p.ProductID}>{p.ProductName}</option>)}
                     </GlassSelect>
-                    <GlassInput type="number" min={1} value={line.Quantity} onChange={e=>setLine(idx,{Quantity:e.target.value})} />
+                    <GlassInput type="number" min={1} step={1} value={line.Quantity} onChange={e=>setLine(idx,{Quantity:e.target.value})} />
                     <button className="btn-ghost" onClick={()=>removeLine(idx)} disabled={form.Lines.length<=1} title="Xóa dòng" style={{ padding:"6px 0", fontSize:13 }}>✕</button>
                   </div>
                 ))}
@@ -1731,12 +1777,12 @@ const PurchaseRequisitions = () => {
               {(poTarget.Items||[]).map(it => (
                 <div key={it.ProductID} style={{ display:"flex", justifyContent:"space-between", color:"var(--text-secondary)", padding:"2px 0" }}>
                   <span>{it.ProductName}</span>
-                  <span>×{it.Quantity} {it.Unit || ""} · {fmtVnd(it.UnitPrice)}</span>
+                  <span>×{it.Quantity} {it.Unit || ""} · tham khảo {fmtVnd(it.UnitPrice)}</span>
                 </div>
               ))}
             </div>
             <div><Label>NHÀ CUNG CẤP</Label>
-              <GlassSelect value={poForm.SupplierID} onChange={e=>setPoForm({...poForm,SupplierID:e.target.value})} style={{width:"100%"}}>
+              <GlassSelect value={poForm.SupplierID} onChange={e=>setPoForm({...poForm,SupplierID:e.target.value,Prices:supplierPrices(poTarget, e.target.value)})} style={{width:"100%"}}>
                 {suppliers.map(s=><option key={s.SupplierID} value={s.SupplierID}>{s.SupplierName}</option>)}
               </GlassSelect>
             </div>
@@ -1749,7 +1795,13 @@ const PurchaseRequisitions = () => {
                 </GlassSelect>
               </div>
             </div>
-            <div style={{ fontSize:12, color:"var(--muted)" }}>Đơn giá lấy theo giá sản phẩm hiện hành; có thể chỉnh sau khi tạo đơn.</div>
+            {(poTarget.Items||[]).map(it => (
+              <div key={it.ProductID}><Label>ĐƠN GIÁ MUA · {it.ProductName}</Label>
+                <GlassInput type="number" min={0} value={poForm.Prices?.[it.ProductID] ?? ""} placeholder="Theo giá mặc định"
+                  onChange={e=>setPoForm({...poForm, Prices:{...poForm.Prices, [it.ProductID]:e.target.value}})} />
+              </div>
+            ))}
+            <div style={{ fontSize:12, color:"var(--muted)" }}>Để trống: dùng giá mua của nhà cung cấp; nếu chưa có thì dùng giá bán niêm yết và hệ thống sẽ cảnh báo.</div>
             <div style={{ display:"flex", gap:10, marginTop:4 }}>
               <button className="btn-primary" onClick={createPO}>Tạo đơn mua</button>
               <button className="btn-ghost" onClick={()=>setPoTarget(null)}>Hủy</button>
@@ -1762,7 +1814,7 @@ const PurchaseRequisitions = () => {
 };
 
 // ══ RETURNS (V3) ══════════════════════════════════════════════════════════════
-const Returns = ({ role }) => {
+const Returns = ({ role, userId }) => {
   const isOrgView = ORG_ROLE_IDS.includes(role);
   const [data, setData] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
@@ -1772,17 +1824,17 @@ const Returns = ({ role }) => {
 
   const load = useCallback(() => {
     setLoading(true);
-    Promise.all([apiFetch('/returns'), apiFetch('/warehouses')])
+    Promise.all([apiFetch('/returns'), isOrgView ? Promise.resolve([]) : apiFetch('/warehouses')])
       .then(([d, w]) => { setData(d); setWarehouses(w); setLoading(false); })
       .catch(e => { showToast(e.message || 'Không tải được yêu cầu trả hàng.', 'error'); setLoading(false); });
-  }, []);
+  }, [isOrgView]);
   useEffect(() => { load(); }, [load]);
 
   const decide = async (r, status) => {
-    if (status === "Approved" && !await askConfirm(`Duyệt trả hàng ${r.ReturnID}? Chỉ ghi nhận hoàn tiền — hàng chưa cộng kho cho tới khi nhận hàng trả.`)) return;
+    if (status === "Approved" && !await askConfirm(`Duyệt trả hàng ${r.ReturnID}? Hệ thống chỉ ghi số tiền cần hoàn, chưa chi tiền; hàng chưa cộng kho cho tới khi nhận hàng trả.`)) return;
     try {
       const res = await apiPatch(`/returns/${r.ReturnID}/status`, { Status: status });
-      showToast(status === "Approved" ? `Đã duyệt ${r.ReturnID} · Hoàn tiền ${fmtVnd(res.RefundAmount)}.` : `Đã từ chối ${r.ReturnID}.`);
+      showToast(status === "Approved" ? `Đã duyệt ${r.ReturnID} · Số tiền cần hoàn ${fmtVnd(res.RefundAmount)}.` : `Đã từ chối ${r.ReturnID}.`);
       load();
     } catch (e) { showToast(e.message || 'Xử lý yêu cầu trả hàng thất bại.', 'error'); }
   };
@@ -1821,7 +1873,7 @@ const Returns = ({ role }) => {
       ) : (
         <GlassCard style={{ padding:0, overflow:"hidden" }}>
           <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-            <SortableHeader view={tv} cols={[{ label:"Mã trả", sort:"id" }, { label:"Đơn gốc", sort:"order" }, { label:"Khách hàng", sort:"cust" }, { label:"Sản phẩm", sort:"prod" }, { label:"SL", sort:"qty", align:"right" }, { label:"Lý do", sort:"reason" }, { label:"Hoàn tiền", sort:"refund", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
+            <SortableHeader view={tv} cols={[{ label:"Mã trả", sort:"id" }, { label:"Đơn gốc", sort:"order" }, { label:"Khách hàng", sort:"cust" }, { label:"Sản phẩm", sort:"prod" }, { label:"SL", sort:"qty", align:"right" }, { label:"Lý do", sort:"reason" }, { label:"Số tiền cần hoàn", sort:"refund", align:"right" }, { label:"Trạng thái", sort:"status" }, { label:"Thao tác" }]} />
             <tbody>
               {tv.rows.map(r => (
                 <tr key={r.ReturnID} className="trow" style={{ borderBottom:"1px solid var(--border)" }}>
@@ -1833,8 +1885,7 @@ const Returns = ({ role }) => {
                   <td style={{ padding:"12px 16px", color:"var(--muted)", maxWidth:180, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }} title={r.Reason}>{r.Reason}</td>
                   <td style={{ padding:"12px 16px", textAlign:"right", fontWeight:600 }}>
                     {["Approved","Received"].includes(r.Status) ? fmtVnd(r.RefundAmount) : "—"}
-                    {r.RefundStatus && r.Status === "Approved" && <div style={{ fontSize:10, color:"#B45309", fontWeight:400 }}>hoàn tiền: chờ chi</div>}
-                    {r.RefundStatus === "Completed" && <div style={{ fontSize:10, color:"#15803D", fontWeight:400 }}>đã hoàn tiền</div>}
+                    {r.RefundStatus === "Pending" && ["Approved","Received"].includes(r.Status) && <div style={{ fontSize:10, color:"#B45309", fontWeight:400 }}>Chờ hoàn tiền</div>}
                   </td>
                   <td style={{ padding:"12px 16px" }}>
                     <StatusBadge status={r.Status} />
@@ -1847,7 +1898,9 @@ const Returns = ({ role }) => {
                       <>
                         {r.Status === "Pending" && (
                           <div style={{ display:"flex", gap:8 }}>
-                            <button className="btn-primary" onClick={()=>decide(r, "Approved")} style={{ padding:"5px 12px", fontSize:12 }}>Duyệt</button>
+                            {isOwnDocument(r.CreatedByUserID, userId)
+                              ? <SelfApprovalHint />
+                              : <button className="btn-primary" onClick={()=>decide(r, "Approved")} style={{ padding:"5px 12px", fontSize:12 }}>Duyệt</button>}
                             <button className="btn-danger" onClick={()=>decide(r, "Rejected")} style={{ padding:"5px 12px", fontSize:12 }}>Từ chối</button>
                           </div>
                         )}
@@ -1874,7 +1927,7 @@ const Returns = ({ role }) => {
             <div style={{ background:"#F0FDF4", border:"1px solid #BBF7D0", borderRadius:10, padding:"10px 14px", fontSize:13 }}>
               <div style={{ fontWeight:600 }}>{receiveTarget.ProductName} × {receiveTarget.Quantity} {receiveTarget.Unit || ""}</div>
               <div style={{ color:"var(--text-secondary)", marginTop:4 }}>Từ đơn {receiveTarget.OriginalOrderID} · {receiveTarget.CustomerName || receiveTarget.CustomerID}</div>
-              <div style={{ color:"var(--text-secondary)", marginTop:2 }}>Hoàn tiền ghi nhận: {fmtVnd(receiveTarget.RefundAmount)}</div>
+              <div style={{ color:"var(--text-secondary)", marginTop:2 }}>Số tiền cần hoàn: {fmtVnd(receiveTarget.RefundAmount)}</div>
             </div>
             <div><Label>KHO NHẬN HÀNG TRẢ</Label>
               <GlassSelect value={receiveWarehouse} onChange={e=>setReceiveWarehouse(e.target.value)} style={{width:"100%"}}>
@@ -2192,7 +2245,7 @@ const OrganizationForm = ({ form, setForm, customers, isEdit }) => (
   <div style={{ display: "grid", gap: 14 }}>
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
       <div><Label>TÊN DOANH NGHIỆP *</Label><GlassInput value={form.OrganizationName || ""} onChange={e=>setForm({ ...form, OrganizationName: e.target.value })} /></div>
-      <div><Label>MÃ TỔ CHỨC</Label><GlassInput value={form.OrganizationCode || ""} onChange={e=>setForm({ ...form, OrganizationCode: e.target.value })} placeholder="Để trống để tự sinh" /></div>
+      {isEdit && <div><Label>MÃ TỔ CHỨC</Label><GlassInput value={form.OrganizationCode || ""} onChange={e=>setForm({ ...form, OrganizationCode: e.target.value })} /></div>}
     </div>
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
       <div><Label>MÃ SỐ THUẾ</Label><GlassInput value={form.TaxCode || ""} onChange={e=>setForm({ ...form, TaxCode: e.target.value })} /></div>
@@ -2231,6 +2284,7 @@ const OrganizationForm = ({ form, setForm, customers, isEdit }) => (
 );
 
 const Organizations = () => {
+  const navigate = useNavigate();
   const [data, setData] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -2261,6 +2315,7 @@ const Organizations = () => {
     const payload = { ...form };
     delete payload.OrganizationID;
     if (modal === "edit") delete payload.CustomerID;
+    else delete payload.OrganizationCode;   // mã do server sinh
     Object.keys(payload).forEach(k => { if (payload[k] === "") delete payload[k]; });
     try {
       if (modal === "add") await apiPost('/organizations', payload);
@@ -2309,7 +2364,8 @@ const Organizations = () => {
                     <td style={{ padding: "12px 16px", textAlign: "right" }}>{o.CPRCount || 0}</td>
                     <td style={{ padding: "12px 16px" }}><StatusBadge status={o.Status} /></td>
                     <td style={{ padding: "12px 16px" }}>
-                      <button className="btn-ghost" onClick={()=>openEdit(o)} style={{ fontSize: 12, padding: "5px 12px" }}>Sửa</button>
+                      <button className="btn-ghost" onClick={()=>openEdit(o)} style={{ fontSize: 12, padding: "5px 12px", marginRight: 6 }}>Sửa</button>
+                      <button className="btn-ghost" onClick={()=>navigate(`/users?customer=${encodeURIComponent(o.CustomerID)}`)} style={{ fontSize: 12, padding: "5px 12px", whiteSpace: "nowrap" }}>Cấp tài khoản</button>
                     </td>
                   </tr>
                 ))}
@@ -2364,7 +2420,7 @@ const CustomerRequests = () => {
     setBusy(true);
     try {
       await apiPatch(`/customer-purchase-requests/${row.CPRID}/status`, { Status: next, ...(reason ? { RejectReason: reason } : {}) });
-      showToast(next === 'Approved' ? `Đã duyệt ${row.CPRID}.` : `Đã từ chối ${row.CPRID}.`);
+      showToast(`${next === 'Approved' ? 'Đã duyệt' : next === 'Cancelled' ? 'Đã hủy' : 'Đã từ chối'} ${row.CPRID}.`);
       setDetail(d => (d && d.CPRID === row.CPRID ? { ...d, Status: next } : d));
       load();
     } catch (e) { showToast(e.message || 'Cập nhật yêu cầu thất bại.', 'error'); }
@@ -2372,7 +2428,7 @@ const CustomerRequests = () => {
   };
 
   const convert = async (row) => {
-    if (!await askConfirm(`Chuyển ${row.CPRID} thành đơn bán (Sales Order)? Hệ thống kiểm tra tồn kho khi duyệt đơn.`)) return;
+    if (!await askConfirm(`Chuyển ${row.CPRID} thành đơn bán (Sales Order)? Bạn là người tạo đơn nên một quản trị viên khác phải duyệt. Hệ thống kiểm tra tồn kho khi duyệt đơn.`)) return;
     setBusy(true);
     try {
       const res = await apiPost(`/customer-purchase-requests/${row.CPRID}/convert`);
@@ -2380,6 +2436,15 @@ const CustomerRequests = () => {
       setDetail(null); load();
     } catch (e) { showToast(e.message || 'Chuyển yêu cầu thất bại.', 'error'); }
     setBusy(false);
+  };
+
+  const reject = (row) => {
+    const reason = window.prompt("Lý do từ chối:");
+    if (reason && reason.trim()) decide(row, "Rejected", reason.trim());
+  };
+
+  const cancelRequest = async (row) => {
+    if (await askConfirm(`Hủy yêu cầu ${row.CPRID}?`, { danger: true })) decide(row, "Cancelled");
   };
 
   const createReplenishPR = async () => {
@@ -2496,11 +2561,15 @@ const CustomerRequests = () => {
               {detail.Status === "Submitted" && (
                 <>
                   <button className="btn-primary" disabled={busy} onClick={()=>decide(detail, "Approved")}>Duyệt yêu cầu</button>
-                  <button className="btn-danger" disabled={busy} onClick={()=>{ const reason = window.prompt("Lý do từ chối:"); if (reason && reason.trim()) decide(detail, "Rejected", reason.trim()); }}>Từ chối</button>
+                  <button className="btn-danger" disabled={busy} onClick={()=>reject(detail)}>Từ chối</button>
                 </>
               )}
               {detail.Status === "Approved" && (
-                <button className="btn-primary" disabled={busy} onClick={()=>convert(detail)}>Chuyển thành đơn bán</button>
+                <>
+                  <button className="btn-primary" disabled={busy} onClick={()=>convert(detail)}>Chuyển thành đơn bán</button>
+                  <button className="btn-danger" disabled={busy} onClick={()=>reject(detail)}>Từ chối</button>
+                  <button className="btn-ghost" disabled={busy} onClick={()=>cancelRequest(detail)}>Hủy yêu cầu</button>
+                </>
               )}
               {detail.Status === "Submitted" && (
                 <button className="btn-ghost" onClick={()=>setPrOpen(true)}>Tạo yêu cầu mua nội bộ</button>
@@ -2535,7 +2604,7 @@ const PAGES = {
   dashboard:Dashboard, suppliers:Suppliers, products:Products, warehouses:Warehouses,
   inventory:Inventory, purchaseOrders:PurchaseOrders, procurement:PurchaseRequisitions,
   customers:Customers, orders:Orders, returns:Returns, stocktake:Stocktake, ledger:Ledger,
-  cpr:CustomerRequests, organizations:Organizations,
+  cpr:CustomerRequests, organizations:Organizations, users:Accounts,
   orgDashboard:OrgDashboard, orgProfile:OrgProfile, orgCatalog:OrgCatalog,
   orgRequests:OrgRequests, orgMembers:OrgMembers,
 };
@@ -2552,6 +2621,8 @@ export default function App() {
   const [pendingCount, setPendingCount] = useState(0);
   const [orgContext, setOrgContext] = useState(null);
   const [navOpen, setNavOpen] = useState(false);
+  const [userId, setUserId] = useState(null);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => { setNavOpen(false); }, [location.pathname]);
 
@@ -2567,6 +2638,7 @@ export default function App() {
     apiFetch("/auth/me")
       .then(me => {
         if (cancelled || !me) return;
+        setUserId(me.UserID ?? null);
         const serverRole = normalizeRole(me.Role || me.role);
         if (!isKnownRole(serverRole)) return;
         if (serverRole === normalizeRole(user?.role)) return;
@@ -2578,7 +2650,7 @@ export default function App() {
       .catch(() => {});
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen]);
+  }, [screen, user?.username]);
 
   useEffect(() => {
     const cached = getAuth();
@@ -2624,6 +2696,8 @@ export default function App() {
     localStorage.removeItem("token");
     clearAuth();
     setUser(null);
+    setUserId(null);
+    setChangingPassword(false);
     navigate("/", { replace: true });
     setScreen(targetScreen);
   };
@@ -2651,10 +2725,12 @@ export default function App() {
       orgView={orgView}
       orgContext={orgContext}
       onLogout={() => handleLogout("landing")}
+      onChangePassword={() => setChangingPassword(true)}
     >
-      <Page key={activePage} refreshPending={refreshPending} role={user?.role} />
+      <Page key={activePage} refreshPending={refreshPending} role={user?.role} userId={userId} username={user?.username} />
+      {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} onDone={() => handleLogout("login")} />}
     </AppShell>
   );
 }
 
-export { Modal, Label, GlassInput, askConfirm, ToastContainer, InvoiceModal, Orders, Stocktake };
+export { Modal, Label, GlassInput, askConfirm, ToastContainer, InvoiceModal, Orders, Stocktake, PurchaseRequisitions, Returns, Organizations };

@@ -73,7 +73,7 @@ export const OrgDashboard = () => {
       {/* 4 KPI cards dùng trực tiếp các trường từ /api/dashboard/org -> totals */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 16, marginBottom: 16 }}>
         <StatCard label="Đơn đang xử lý" value={T.ActiveOrders ?? 0} sub="Chờ duyệt / Đã duyệt / Đang xử lý" gradient="#0EA5E9" icon="🛒" />
-        <StatCard label="Tổng chi tiêu" value={fmtVnd(T.TotalSpend ?? 0)} sub={`${T.TotalOrders ?? 0} đơn hợp lệ`} gradient="#10B981" icon="💰" />
+        <StatCard label="Tổng chi tiêu" value={fmtVnd(T.TotalSpend ?? 0)} sub="đơn hoàn tất, trừ hàng trả" gradient="#10B981" icon="💰" />
         <StatCard label="Yêu cầu mua chờ duyệt" value={T.PendingRequests ?? 0} sub={`${T.ApprovedRequests ?? 0} yêu cầu đã duyệt`} gradient="#F59E0B" icon="🧾" />
         <StatCard label="Trả hàng chờ xử lý" value={T.PendingReturns ?? 0} sub="Đang chờ duyệt" gradient="#8B5CF6" icon="↩" />
       </div>
@@ -143,7 +143,7 @@ export const OrgDashboard = () => {
         </div>
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-            <TableHeader cols={["Mã trả", "Đơn gốc", "Sản phẩm", "SL", "Hoàn tiền", "Trạng thái"]} />
+            <TableHeader cols={["Mã trả", "Đơn gốc", "Sản phẩm", "SL", "Số tiền cần hoàn", "Trạng thái"]} />
             <tbody>
               {recentReturns.map(r => (
                 <tr key={r.ReturnID} className="trow" style={{ borderBottom: "1px solid var(--border)" }}>
