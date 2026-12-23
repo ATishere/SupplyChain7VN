@@ -16,6 +16,7 @@ import mysql.connector
 from mysql.connector import IntegrityError, errorcode
 from db import get_connection
 import access
+import bins
 import supply
 from core_utils import (
     to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
@@ -660,8 +661,10 @@ def stock_change(cursor, product_id, warehouse_id, delta, movement_type, ref_typ
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     """, (movement_type, warehouse_id, product_id, delta, after, ref_type, ref_id,
           (str(note)[:255] if note else None), user_id))
+    movement_id = cursor.lastrowid
+    bins.apply(cursor, warehouse_id, product_id, delta, movement_id)
     return {'BalanceID': balance_id, 'OldQuantity': before, 'NewQuantity': after,
-            'MovementID': cursor.lastrowid}
+            'MovementID': movement_id}
 
 
 def extract_whitelisted_fields(data: dict, allowed_fields: set, reject_extra: bool = True) -> tuple:
@@ -5657,6 +5660,183 @@ def close_order_short(oid):
     return admin_transaction(work)
 
 
+# ══════════════════════════════════════════════════════
+#  Phase 3.4: vị trí trong kho (bin)
+# ══════════════════════════════════════════════════════
+
+LOCATION_CODE = re.compile(r'[A-Za-z0-9._-]{1,20}')
+LOCATION_ATTRS = ('Zone', 'Aisle', 'Rack', 'Shelf')
+
+
+def live_warehouse(cursor, wid):
+    cursor.execute("SELECT id FROM warehouse WHERE code=%s AND deleted_at IS NULL", (wid,))
+    row = cursor.fetchone()
+    if not row:
+        raise ApiError('Không tìm thấy kho hàng', 404)
+    return row['id']
+
+
+def location_row(cursor, warehouse_pk, code):
+    cursor.execute("SELECT id, code, status FROM warehouse_location WHERE warehouse_id=%s AND code=%s FOR UPDATE",
+                   (warehouse_pk, str(code or '').strip()))
+    row = cursor.fetchone()
+    if not row:
+        raise ApiError(f'Không tìm thấy vị trí {code}', 404)
+    return row
+
+
+def location_attr(data, name):
+    return str(data.get(name) or '').strip()[:20] or None
+
+
+@app.route('/api/warehouses/<wid>/locations', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_locations(wid):
+    def work(cursor):
+        warehouse_pk = live_warehouse(cursor, wid)
+        bins.default_location(cursor, warehouse_pk)
+        cursor.execute("""
+            SELECT id, code, zone, aisle, rack, shelf, status FROM warehouse_location
+            WHERE warehouse_id=%s ORDER BY code <> 'DEFAULT', code
+        """, (warehouse_pk,))
+        locations = cursor.fetchall()
+        cursor.execute("""
+            SELECT d.location_id, p.sku, p.name, d.quantity FROM stock_detail d JOIN product p ON p.id = d.product_id
+            WHERE d.warehouse_id=%s ORDER BY p.sku
+        """, (warehouse_pk,))
+        stock = cursor.fetchall()
+        return jsonify([{
+            'Code': l['code'], 'Zone': l['zone'], 'Aisle': l['aisle'], 'Rack': l['rack'], 'Shelf': l['shelf'],
+            'Status': l['status'],
+            'Stock': [{'ProductID': s['sku'], 'ProductName': s['name'], 'Quantity': int(s['quantity'])}
+                      for s in stock if s['location_id'] == l['id']],
+        } for l in locations])
+    return admin_transaction(work)
+
+
+@app.route('/api/warehouses/<wid>/locations', methods=['POST'])
+@limiter.limit("30 per minute")
+def create_location(wid):
+    def work(cursor):
+        data = rfq_body({'Code', *LOCATION_ATTRS})
+        warehouse_pk = live_warehouse(cursor, wid)
+        code = str(data.get('Code') or '').strip().upper()
+        if not LOCATION_CODE.fullmatch(code):
+            raise ApiError('Code gồm 1-20 ký tự chữ, số, ".", "_" hoặc "-"', 400)
+        bins.default_location(cursor, warehouse_pk)        # DEFAULT luôn là mã dành riêng
+        try:
+            cursor.execute("INSERT INTO warehouse_location (warehouse_id, code, zone, aisle, rack, shelf) "
+                           "VALUES (%s, %s, %s, %s, %s, %s)",
+                           (warehouse_pk, code, *(location_attr(data, a) for a in LOCATION_ATTRS)))
+        except IntegrityError as e:
+            if e.errno != errorcode.ER_DUP_ENTRY:
+                raise
+            raise ApiError(f'Vị trí {code} đã có trong kho này', 409)
+        audit(cursor, 'LOCATION_CREATED', entity_type='warehouse', entity_id=str(wid)[:40], detail=f'Location={code}')
+        return jsonify({'message': 'Đã thêm vị trí', 'Code': code}), 201
+    return admin_transaction(work)
+
+
+@app.route('/api/warehouses/<wid>/locations/<code>', methods=['PATCH'])
+@limiter.limit("30 per minute")
+def update_location(wid, code):
+    def work(cursor):
+        data = rfq_body({'Status', *LOCATION_ATTRS})
+        warehouse_pk = live_warehouse(cursor, wid)
+        location = location_row(cursor, warehouse_pk, code)
+        status = data.get('Status', location['status'])
+        if status not in ('Active', 'Inactive'):
+            raise ApiError('Status phải là Active hoặc Inactive', 400)
+        if status == 'Inactive':
+            if location['code'] == bins.DEFAULT_CODE:
+                raise ApiError('Không tắt được vị trí DEFAULT', 409)
+            cursor.execute("SELECT 1 FROM stock_detail WHERE location_id=%s LIMIT 1 FOR UPDATE", (location['id'],))
+            if cursor.fetchone():
+                raise ApiError('Vị trí còn hàng: chuyển hết sang vị trí khác trước', 409)
+        cursor.execute("UPDATE warehouse_location SET status=%s WHERE id=%s", (status, location['id']))
+        for attr in LOCATION_ATTRS:
+            if attr in data:
+                cursor.execute(f"UPDATE warehouse_location SET {attr.lower()}=%s WHERE id=%s",
+                               (location_attr(data, attr), location['id']))
+        audit(cursor, 'LOCATION_UPDATED', entity_type='warehouse', entity_id=str(wid)[:40],
+              detail=f'Location={location["code"]} Status={status}')
+        return jsonify({'message': 'Đã cập nhật vị trí'})
+    return admin_transaction(work)
+
+
+@app.route('/api/warehouses/<wid>/transfers', methods=['POST'])
+@limiter.limit("30 per minute")
+def create_bin_transfer(wid):
+    """Chuyển hàng giữa hai vị trí trong cùng kho: tổng tồn và phần giữ không đổi."""
+    def work(cursor):
+        data = rfq_body({'ProductID', 'FromLocation', 'ToLocation', 'Quantity', 'RequestKey', 'Note'})
+        warehouse_pk = live_warehouse(cursor, wid)
+        key = str(data.get('RequestKey') or '').strip()
+        if not key or len(key) > 64:
+            raise ApiError('Cần RequestKey (tối đa 64 ký tự) để chống gửi lặp', 400)
+        try:
+            quantity = parse_int(data.get('Quantity'))
+        except (TypeError, ValueError):
+            raise ApiError('Quantity không hợp lệ', 400)
+        if quantity < 1:
+            raise ApiError('Quantity phải lớn hơn 0', 400)
+        product_pk = id_of(cursor, 'product', str(data.get('ProductID') or '').strip())
+        if not product_pk:
+            raise ApiError('Sản phẩm không tồn tại', 400)
+        source = location_row(cursor, warehouse_pk, data.get('FromLocation'))
+        target = location_row(cursor, warehouse_pk, data.get('ToLocation'))
+        if source['id'] == target['id']:
+            raise ApiError('Vị trí nguồn và đích phải khác nhau', 400)
+
+        # Khóa số dư trước: mọi thay đổi chi tiết của (kho, sản phẩm) đều xếp hàng ở đây.
+        cursor.execute("SELECT on_hand FROM stock_balance WHERE warehouse_id=%s AND product_id=%s FOR UPDATE",
+                       (warehouse_pk, product_pk))
+        balance_row = cursor.fetchone()
+        cursor.execute("SELECT id, warehouse_id, product_id, from_location_id, to_location_id, quantity "
+                       "FROM bin_transfer WHERE request_key=%s FOR UPDATE", (key,))
+        done = cursor.fetchone()
+        wanted = (warehouse_pk, product_pk, source['id'], target['id'], quantity)
+        if done:
+            if wanted != tuple(done[c] for c in ('warehouse_id', 'product_id', 'from_location_id',
+                                                  'to_location_id', 'quantity')):
+                raise ApiError('RequestKey đã dùng cho một lần chuyển khác', 409)
+            return jsonify({'message': 'Đã chuyển trước đó', 'TransferID': done['id']})
+        if target['status'] != 'Active':
+            raise ApiError('Vị trí đích đã tắt', 409)
+        here = bins.held_at(cursor, warehouse_pk, product_pk, source['id'])
+        if not balance_row or quantity > here:
+            raise ApiError(f'Vị trí {source["code"]} chỉ còn {here}', 409)
+
+        user_id = user_id_by_username(cursor, current_identity())
+        note = str(data.get('Note') or '').strip()[:255] or None
+        cursor.execute("INSERT INTO bin_transfer (request_key, warehouse_id, product_id, from_location_id, "
+                       "to_location_id, quantity, note, created_by_user_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                       (key, *wanted, note, user_id))
+        transfer_pk = cursor.lastrowid
+        on_hand = int(balance_row['on_hand'])
+        label = f'{source["code"]} -> {target["code"]}'
+        for delta, after in ((-quantity, on_hand - quantity), (quantity, on_hand)):
+            cursor.execute("""
+                INSERT INTO stock_movement (movement_type, warehouse_id, product_id, quantity_delta, quantity_after,
+                                            reference_type, reference_id, note, created_by_user_id)
+                VALUES ('BinTransfer', %s, %s, %s, %s, 'BinTransfer', %s, %s, %s)
+            """, (warehouse_pk, product_pk, delta, after, transfer_pk, label, user_id))
+            movement_pk = cursor.lastrowid
+            if delta < 0:
+                bins.take(cursor, warehouse_pk, product_pk, source['id'], quantity, movement_pk)
+            else:
+                bins.put(cursor, warehouse_pk, product_pk, target['id'], quantity, movement_pk)
+        audit(cursor, 'BIN_TRANSFER', entity_type='warehouse', entity_id=str(wid)[:40],
+              detail=f'Product={data.get("ProductID")} Qty={quantity} {label}')
+        return jsonify({'message': 'Đã chuyển vị trí', 'TransferID': transfer_pk}), 201
+    try:
+        return admin_transaction(work)
+    except IntegrityError as e:          # hai yêu cầu cùng RequestKey nhưng khác sản phẩm, cùng lúc
+        if e.errno != errorcode.ER_DUP_ENTRY:
+            raise
+        return jsonify({'error': 'RequestKey đã dùng cho một lần chuyển khác', 'code': 409}), 409
+
+
 def promise_view(cursor, order, oid, detailed):
     """Trạng thái lời hứa của đơn. Khách chỉ thấy ngày của đơn mình, không thấy nguồn/lý do nội bộ."""
     today = date.today()
@@ -6575,6 +6755,7 @@ def get_dashboard_summary():
                COALESCE(SUM(CASE WHEN quantity_delta < 0 THEN -quantity_delta ELSE 0 END),0) AS Outbound
         FROM stock_movement
         WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 5 MONTH)
+          AND movement_type <> 'BinTransfer'          -- chuyển vị trí không phải nhập/xuất
         GROUP BY DATE_FORMAT(created_at, '%Y-%m')
         ORDER BY Month
     """)

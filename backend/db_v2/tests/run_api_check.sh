@@ -43,6 +43,7 @@ python seed_b2b_demo.py
 python seed_b2b_demo.py | grep -q "bỏ qua seed"                      # chạy lần 2 phải idempotent
 for v in v_stock_reconciliation_drift:"SELECT COUNT(*) FROM v_stock_reconciliation WHERE drift<>0" \
          v_reservation_drift:"SELECT COUNT(*) FROM v_reservation_reconciliation WHERE drift<>0" \
+         v_bin_drift:"SELECT COUNT(*) FROM v_bin_reconciliation WHERE drift<>0" \
          v_over_received:"SELECT COUNT(*) FROM v_over_received" \
          v_over_returned:"SELECT COUNT(*) FROM v_over_returned" \
          v_over_shipped:"SELECT COUNT(*) FROM v_over_shipped"; do

@@ -1691,3 +1691,115 @@ def test_shipment_migrations_can_run_again(env):
     finally:
         conn.close()
     assert sql(env, "SELECT * FROM v_over_shipped") == []
+
+
+# ── Phase 3.4: vị trí trong kho ────────────────────────────────────────────
+def _bins(env, sku, wh="W-S2A"):
+    """{mã vị trí: số lượng} của một sản phẩm."""
+    data = adm(env, "get", f"/api/warehouses/{wh}/locations")
+    return {loc["Code"]: s["Quantity"] for loc in data for s in loc["Stock"] if s["ProductID"] == sku}
+
+
+def _location(env, code, wh="W-S2A", **extra):
+    return call(env, "admin", "post", f"/api/warehouses/{wh}/locations", json={"Code": code, **extra})
+
+
+def _transfer(env, sku, src, dst, qty, key, wh="W-S2A"):
+    return call(env, "admin", "post", f"/api/warehouses/{wh}/transfers",
+                json={"ProductID": sku, "FromLocation": src, "ToLocation": dst, "Quantity": qty, "RequestKey": key})
+
+
+def _bin_drift(env):
+    return sql(env, "SELECT * FROM v_bin_reconciliation WHERE drift<>0")
+
+
+def test_location_codes_are_unique_per_warehouse(env):
+    s2_product(env, "BIN-A", stock=1, warehouses=("W-S2A",))
+    assert _location(env, "A-01", Zone="A", Rack="1").status_code == 201
+    assert _location(env, "A-01").status_code == 409
+    assert _location(env, "DEFAULT").status_code == 409
+    assert _location(env, "a b/c").status_code == 400
+    assert _location(env, "A-01", wh="W-T1").status_code == 201
+    assert _location(env, "A-01", wh="NOPE").status_code == 404
+
+
+def test_transfer_keeps_total_and_cannot_exceed_the_source(env):
+    s2_product(env, "BIN-B", stock=10, warehouses=("W-S2A",))
+    _location(env, "B-01")
+    assert _bins(env, "BIN-B") == {"DEFAULT": 10}
+    flow = adm(env, "get", "/api/dashboard/summary")["goodsFlow"]
+    first = _transfer(env, "BIN-B", "DEFAULT", "B-01", 4, "k-b1")
+    assert first.status_code == 201, first.get_json()
+    again = _transfer(env, "BIN-B", "DEFAULT", "B-01", 4, "k-b1")
+    assert again.status_code == 200 and again.get_json()["TransferID"] == first.get_json()["TransferID"]
+    assert _transfer(env, "BIN-B", "DEFAULT", "B-01", 5, "k-b1").status_code == 409
+    assert _bins(env, "BIN-B") == {"DEFAULT": 6, "B-01": 4} and balance(env, "BIN-B") == (10, 0)
+    assert _transfer(env, "BIN-B", "B-01", "DEFAULT", 5, "k-b2").status_code == 409
+    assert _transfer(env, "BIN-B", "B-01", "B-01", 1, "k-b3").status_code == 400
+    assert _transfer(env, "BIN-B", "B-01", "DEFAULT", 0, "k-b4").status_code == 400
+    assert _transfer(env, "BIN-B", "NOPE", "B-01", 1, "k-b5").status_code == 404
+    rows = sql(env, "SELECT m.quantity_delta AS d FROM stock_movement m JOIN product p ON p.id=m.product_id "
+                    "WHERE p.sku='BIN-B' AND m.movement_type='BinTransfer' ORDER BY m.id")
+    assert [r["d"] for r in rows] == [-4, 4]
+    assert adm(env, "get", "/api/dashboard/summary")["goodsFlow"] == flow      # không tính là nhập/xuất
+    assert _bin_drift(env) == []
+
+
+def test_reserved_stock_can_move_and_dispatch_takes_default_first(env):
+    order = _accepted(env, "BIN-C", 6, stock=10)
+    _location(env, "C-02")
+    _location(env, "C-01")
+    assert _transfer(env, "BIN-C", "DEFAULT", "C-02", 5, "k-c1").status_code == 201
+    assert _transfer(env, "BIN-C", "DEFAULT", "C-01", 3, "k-c2").status_code == 201
+    assert balance(env, "BIN-C") == (10, 6)
+    _dispatch(env, _plan(env, order, 6).get_json()["ShipmentID"])
+    assert _bins(env, "BIN-C") == {"C-02": 4}                    # DEFAULT 2, C-01 3, C-02 1
+    picked = sql(env, "SELECT l.code, b.quantity_delta AS d FROM bin_movement b "
+                      "JOIN stock_movement m ON m.id=b.movement_id JOIN warehouse_location l ON l.id=b.location_id "
+                      "JOIN product p ON p.id=m.product_id WHERE p.sku='BIN-C' AND m.movement_type='SalesIssue'")
+    assert {r["code"]: r["d"] for r in picked} == {"DEFAULT": -2, "C-01": -3, "C-02": -1}
+    assert _bin_drift(env) == []
+
+
+def test_deactivate_only_empty_locations(env):
+    s2_product(env, "BIN-D", stock=3, warehouses=("W-S2A",))
+    _location(env, "D-01")
+    patch = lambda code, **body: call(env, "admin", "patch", f"/api/warehouses/W-S2A/locations/{code}", json=body)
+    _transfer(env, "BIN-D", "DEFAULT", "D-01", 1, "k-d1")
+    assert patch("D-01", Status="Inactive").status_code == 409
+    assert patch("DEFAULT", Status="Inactive").status_code == 409
+    assert _transfer(env, "BIN-D", "D-01", "DEFAULT", 1, "k-d2").status_code == 201
+    assert patch("D-01", Status="Inactive", Shelf="3").status_code == 200
+    assert _transfer(env, "BIN-D", "DEFAULT", "D-01", 1, "k-d3").status_code == 409
+
+
+def test_concurrent_transfers_and_adjustment_keep_bins_equal_to_stock(env):
+    s2_product(env, "BIN-E", stock=5, warehouses=("W-S2A",))
+    for code in ("E-01", "E-02"):
+        _location(env, code)
+    job = lambda dst, key, qty=4: ("admin", "post", "/api/warehouses/W-S2A/transfers",
+                                   {"ProductID": "BIN-E", "FromLocation": "DEFAULT", "ToLocation": dst,
+                                    "Quantity": qty, "RequestKey": key})
+    codes = sorted(code for code, _ in _race(env, [job("E-01", "k-e1"), job("E-02", "k-e2")]))
+    assert codes == [201, 409] and balance(env, "BIN-E") == (5, 0)
+    same = _race(env, [job("E-01", "k-e3", 1), job("E-01", "k-e3", 1)])     # gửi đúp cùng lúc
+    assert sorted(code for code, _ in same) == [200, 201] and "DEFAULT" not in _bins(env, "BIN-E")
+    row = next(r for r in adm(env, "get", "/api/inventory") if r["ProductID"] == "BIN-E")
+    adm(env, "put", f"/api/inventory/{row['InventoryID']}",
+        json={"ProductID": "BIN-E", "WarehouseID": "W-S2A", "QuantityAvailable": 2})
+    assert sum(_bins(env, "BIN-E").values()) == 2 and _bin_drift(env) == []
+
+
+def test_backfill_puts_existing_stock_in_default_and_reruns(env):
+    import migrate
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM stock_detail")
+        cur.execute("DELETE FROM schema_version WHERE version BETWEEN 35 AND 37")
+        conn.commit()
+        cur.close()
+        assert migrate.migrate(conn, out=lambda *_: None) == [35, 36, 37]
+    finally:
+        conn.close()
+    assert _bin_drift(env) == []

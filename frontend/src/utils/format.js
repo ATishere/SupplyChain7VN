@@ -60,4 +60,5 @@ export const TXN_VI = {
   StocktakeAdjustment: "Điều chỉnh kiểm kê",
   OpeningBalance: "Tồn đầu kỳ",
   IssueReversal: "Hoàn kho do hủy đơn",
+  BinTransfer: "Chuyển vị trí",
 };

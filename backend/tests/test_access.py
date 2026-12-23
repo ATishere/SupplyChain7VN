@@ -90,7 +90,9 @@ ADMIN_ONLY = ["/api/suppliers", "/api/warehouses", "/api/customers", "/api/purch
               "/api/admin/users", "/api/atp?product_id=P1", "/api/stocktake-sessions", "/api/rfqs", "/api/rfqs/X1"]
 
 ADMIN_ONLY_WRITES = [("post", "/api/orders/X1/shipments"), ("patch", "/api/shipments/X1/status"),
-                     ("post", "/api/orders/X1/close-short")]
+                     ("post", "/api/orders/X1/close-short"), ("post", "/api/warehouses/W1/locations"),
+                     ("patch", "/api/warehouses/W1/locations/A"), ("post", "/api/warehouses/W1/transfers"),
+                     ("get", "/api/warehouses/W1/locations")]
 
 
 @pytest.mark.parametrize("role", ["org_manager", "org_staff", "customer"])
@@ -152,4 +154,4 @@ def test_only_admin_moves_goods(client, fdb, make_token, role):
     fdb.when(SESSION_SQL, lambda: [_supplier_row() if supplier else account_row(role=role, org_id="C1", customer_id="C1")])
     for method, path in ADMIN_ONLY_WRITES:
         token = make_token("u", role, customer_id="C1", organization_id="C1", supplier_id="S1")
-        assert getattr(client, method)(path, headers=auth(token), json={}).status_code == 403, (role, path)
+        assert getattr(client, method)(path, headers=auth(token), **({} if method == "get" else {"json": {}})).status_code == 403, (role, path)

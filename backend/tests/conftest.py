@@ -133,3 +133,10 @@ def account_row(role="admin", status="Active", org_id=None, customer_id=None,
 
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(autouse=True)
+def _no_bin_allocation(monkeypatch):
+    """DB giả không mô phỏng tồn theo vị trí; phân bổ bin được kiểm trên DB thật (db_v2/tests)."""
+    import bins
+    monkeypatch.setattr(bins, "apply", lambda *args: None)

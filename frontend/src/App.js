@@ -35,6 +35,7 @@ import { ReturnModal } from "./components/orders/ReturnModal";
 import { AvailabilityModal } from "./components/orders/AvailabilityModal";
 import { PromiseModal } from "./components/orders/PromiseModal";
 import { ShipmentModal } from "./components/orders/ShipmentModal";
+import { LocationModal } from "./components/warehouses/LocationModal";
 import { PoScheduleModal } from "./components/purchasing/PoScheduleModal";
 import { Tag } from "./components/ui/notice";
 import { fmtDay, todayIso, orderPromiseState, PROMISE_STATE } from "./utils/promise";
@@ -695,6 +696,7 @@ const Products = () => {
 
 // ══ WAREHOUSES ════════════════════════════════════════════════════════════════
 const Warehouses = () => {
+  const [locationTarget, setLocationTarget] = useState(null);
   const [data, setData]       = useState([]);
   const [inv, setInv]         = useState([]);
   const [loading, setLoading] = useState(true);
@@ -760,11 +762,13 @@ const Warehouses = () => {
                   <div className="prog-fill" style={{ width:`${pct}%`, background:`${c}` }} />
                 </div>
                 <button className="btn-ghost" onClick={()=>{setForm({...w});setModal("edit");}} style={{ fontSize:12 }}>Sửa kho hàng</button>
+                <button className="btn-ghost" onClick={()=>setLocationTarget(w)} style={{ fontSize:12, marginLeft:8 }}>Vị trí trong kho</button>
               </Card3D>
             );
           })}
         </div>
       )}
+      {locationTarget && <LocationModal warehouse={locationTarget} onClose={()=>setLocationTarget(null)} />}
       {modal && (
         <Modal title={modal==="add"?"Thêm kho hàng":"Sửa kho hàng"} onClose={()=>setModal(null)}>
           <div style={{ display:"grid", gap:14 }}>
@@ -2268,8 +2272,9 @@ const Ledger = () => {
   }, [filters]);
   useEffect(() => { load(); }, [load]);
 
-  const inbound = data.filter(t => Number(t.QuantityChange) > 0).reduce((a,t) => a + Number(t.QuantityChange), 0);
-  const outbound = data.filter(t => Number(t.QuantityChange) < 0).reduce((a,t) => a + Math.abs(Number(t.QuantityChange)), 0);
+  const moved = data.filter(t => t.TransactionType !== "BinTransfer");   // chuyển vị trí không phải nhập/xuất
+  const inbound = moved.filter(t => Number(t.QuantityChange) > 0).reduce((a,t) => a + Number(t.QuantityChange), 0);
+  const outbound = moved.filter(t => Number(t.QuantityChange) < 0).reduce((a,t) => a + Math.abs(Number(t.QuantityChange)), 0);
 
   const tv = useTableView(data, { time: r => String(r.CreatedAt||""), type: r => (TXN_VI[r.TransactionType]||r.TransactionType), prod: r => (r.ProductName||r.ProductID), wh: r => (r.WarehouseName||r.WarehouseID), change: r => Number(r.QuantityChange), ref: r => r.ReferenceID, by: r => r.PerformedBy });
   return (

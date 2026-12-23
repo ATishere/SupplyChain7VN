@@ -41,6 +41,7 @@ _ADMIN_ONLY = (
     'get_po_supplier_responses', 'decide_po_date_proposal',
     'get_rfqs', 'add_rfq', 'get_rfq', 'publish_rfq', 'close_rfq', 'cancel_rfq', 'award_rfq',
     'create_shipment', 'update_shipment_status', 'close_order_short',
+    'get_locations', 'create_location', 'update_location', 'create_bin_transfer',
 )
 
 _SIGNED_IN = ('auth_me', 'auth_logout', 'auth_change_password')

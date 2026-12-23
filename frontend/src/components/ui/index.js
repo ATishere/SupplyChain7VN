@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useState, useEffect, useRef } from "react";
 import { STATUS_VI } from "../../utils/format";
 import { subscribeServerStatus } from "../../api/client";
@@ -96,7 +97,8 @@ export const Modal = ({ title, onClose, children, wide }) => {
     };
   }, []);
 
-  return (
+  // Đưa ra document.body: trang có class fade-up giữ transform nên position:fixed bị tính theo khung trang.
+  return createPortal(
     <div style={{ position: "fixed", inset: 0, background: "var(--backdrop)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={idRef.current} tabIndex={-1} className="glass fade-up"
         style={{ outline: "none", padding: 28, width: wide ? 900 : 620, maxWidth: "95vw", maxHeight: "90vh", overflowY: "auto", borderRadius: 12, boxShadow: "var(--shadow-lg)" }}>
@@ -109,7 +111,8 @@ export const Modal = ({ title, onClose, children, wide }) => {
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 
