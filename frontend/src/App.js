@@ -38,6 +38,7 @@ import { ShipmentModal } from "./components/orders/ShipmentModal";
 import { LocationModal } from "./components/warehouses/LocationModal";
 import { Receivables } from "./components/finance/Receivables";
 import { Production } from "./components/production/Production";
+import { SupplierPerformance } from "./components/purchasing/SupplierPerformance";
 import { RejectModal } from "./components/orders/RejectModal";
 import { LotsModal, TrackingModal, LotTextarea, isTracked, parseLots, lotHint } from "./components/warehouses/Lots";
 import { PoScheduleModal } from "./components/purchasing/PoScheduleModal";
@@ -2753,6 +2754,7 @@ const PAGES = {
   orgDashboard:OrgDashboard, orgProfile:OrgProfile, orgCatalog:OrgCatalog,
   orgRequests:OrgRequests, orgMembers:OrgMembers,
   supplierOrders:SupplierOrders, supplierRfqs:SupplierRfqs, rfqs:Rfqs, receivables:Receivables, production:Production,
+  supplierStats:SupplierPerformance,
 };
 
 export default function App() {

@@ -2341,3 +2341,177 @@ def test_ctp_client_key_replays_the_same_order(env):
     assert make(env, fg, 2, ok=(200,), ClientKey="k-1") == first
     assert stock_of(env, m1) == (100, 2)
     assert make(env, fg, 3, ok=(409,), ClientKey="k-1")["code"] == 409
+
+
+# ── Phase 4.3: đánh giá nhà cung cấp ──────────────────────────────────────
+def si_supplier(env, code):
+    adm(env, "post", "/api/suppliers", json={"SupplierID": code, "SupplierName": f"NCC {code}",
+                                             "ContactNumber": "0900", "Location": "HN",
+                                             "Email": f"{code.lower()}@example.test"})
+
+
+def si_po(env, supplier, sku, qty, due_ago, receipts=(), send=True, price=1000):
+    """PO có hạn cách đây `due_ago` ngày; receipts = [(số lượng, cách đây mấy ngày)]."""
+    poid = adm(env, "post", "/api/purchase-orders", json={
+        "SupplierID": supplier, "WarehouseID": "W-S2A", "ExpectedDate": date.today().isoformat(),
+        "Items": [{"ProductID": sku, "Quantity": qty, "UnitPrice": price}]})["POID"]
+    if send:
+        adm(env, "patch", f"/api/purchase-orders/{poid}/status", json={"Status": "Sent"})
+    for got, _ in receipts:
+        adm(env, "post", f"/api/purchase-orders/{poid}/receipts",
+            json={"Items": [{"ProductID": sku, "QuantityReceived": got}]})
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        back = date.today() - timedelta(days=max(due_ago, 0) + 30)
+        due = date.today() - timedelta(days=due_ago)
+        cur.execute("UPDATE purchase_order SET order_date=%s, expected_date=%s, "
+                    "sent_at=IF(sent_at IS NULL, NULL, %s) WHERE code=%s", (back, due, back, poid))
+        cur.execute("SELECT g.id FROM goods_receipt g JOIN purchase_order p ON p.id=g.po_id "
+                    "WHERE p.code=%s ORDER BY g.id", (poid,))
+        for (grn,), (_, ago) in zip(cur.fetchall(), receipts):
+            cur.execute("UPDATE goods_receipt SET received_at=%s WHERE id=%s",
+                        (date.today() - timedelta(days=ago), grn))
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    return poid
+
+
+def si_row(env, supplier, query=""):
+    rows = adm(env, "get", f"/api/supplier-performance{query}")["Suppliers"]
+    return next((r for r in rows if r["SupplierID"] == supplier), None)
+
+
+def test_p43_delivery_metrics_count_partial_and_late_receipts(env):
+    si_supplier(env, "SI-1")
+    s2_product(env, "SI-A", 0)
+    s2_product(env, "SI-B", 0)
+    si_po(env, "SI-1", "SI-A", 10, 20, [(10, 25)])
+    si_po(env, "SI-1", "SI-A", 10, 20, [(4, 22), (6, 15)])
+    si_po(env, "SI-1", "SI-B", 10, 10, [(5, 12)])
+    si_po(env, "SI-1", "SI-A", 10, -5)                                  # chưa đến hạn
+    r = si_row(env, "SI-1")
+    assert (r["DuePOs"], r["OnTimePOs"], r["OnTimeRate"], r["Enough"]) == (3, 1, 33.33, False)
+    assert (r["CompletedPOs"], r["AvgDelayDays"], r["MedianDelayDays"]) == (2, 2.5, 2.5)
+    assert (r["FillRate"], r["ReceivedQuantity"], r["OverdueOpenPOs"]) == (83.33, 25, 1)
+    assert r["Risk"] is None and [f["Code"] for f in r["Flags"]] == ["OVERDUE_OPEN"]
+    assert r["LeadTimeSamples"] is None                                  # chưa lọc sản phẩm: không trộn
+    assert sum(m["Due"] for m in r["Trend"]) == 3 and sum(m["OnTime"] for m in r["Trend"]) == 1
+
+    one = si_row(env, "SI-1", "?product_id=SI-B")
+    assert (one["DuePOs"], one["OnTimeRate"], one["FillRate"]) == (1, 0, 50)
+    assert one["LeadTimeSamples"] == 0 and one["LeadTimeAvgDays"] is None
+    assert si_row(env, "SI-1", "?product_id=SI-A")["LeadTimeSamples"] == 2
+    listed = next(s for s in adm(env, "get", "/api/suppliers") if s["SupplierID"] == "SI-1")
+    assert (listed["OnTimeRate"], listed["OnTimeSample"]) == (33.33, 3)   # cùng một định nghĩa
+
+
+def test_p43_moving_the_date_does_not_erase_lateness(env):
+    si_supplier(env, "SI-2")
+    s2_product(env, "SI-C", 0)
+    po = si_po(env, "SI-2", "SI-C", 5, -10)
+    adm(env, "patch", f"/api/purchase-orders/{po}/expected-date",
+        json={"ExpectedDate": (date.today() + timedelta(days=20)).isoformat(), "Reason": "dời"})
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE po_expected_date_history h JOIN purchase_order_item i ON i.id=h.po_item_id "
+                    "JOIN purchase_order p ON p.id=i.po_id SET h.old_date=%s WHERE p.code=%s",
+                    (date.today() - timedelta(days=3), po))
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    r = si_row(env, "SI-2")
+    assert (r["DuePOs"], r["OnTimeRate"], r["OverdueOpenPOs"]) == (1, 0, 1)
+
+
+def test_p43_unsent_and_refused_orders_are_not_delivery_failures(env):
+    si_supplier(env, "SI-3")
+    s2_product(env, "SI-D", 0)
+    draft = si_po(env, "SI-3", "SI-D", 5, 10, send=False)
+    refused = si_po(env, "SI-3", "SI-D", 5, 10)
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO po_supplier_response (po_id, kind, note) "
+                    "SELECT id, 'REJECT', 'hết hàng' FROM purchase_order WHERE code=%s", (refused,))
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    for po in (draft, refused):
+        adm(env, "patch", f"/api/purchase-orders/{po}/status", json={"Status": "Cancelled"})
+    r = si_row(env, "SI-3")
+    assert (r["DuePOs"], r["OnTimeRate"], r["SentPOs"], r["RejectedPOs"]) == (0, None, 1, 1)
+    listed = next(s for s in adm(env, "get", "/api/suppliers") if s["SupplierID"] == "SI-3")
+    assert (listed["OnTimeRate"], listed["OnTimeSample"]) == (None, 0)
+
+
+def test_p43_period_and_risk_level(env):
+    si_supplier(env, "SI-4")
+    s2_product(env, "SI-E", 0)
+    for _ in range(5):
+        si_po(env, "SI-4", "SI-E", 2, 100, [(2, 101)])
+    si_po(env, "SI-4", "SI-E", 2, 500, [(2, 490)])                       # trễ, ngoài kỳ 12 tháng
+    r = si_row(env, "SI-4")
+    assert (r["DuePOs"], r["OnTimeRate"], r["Enough"], r["Risk"], r["Flags"]) == (5, 100, True, "LOW", [])
+    assert si_row(env, "SI-4", "?months=24")["DuePOs"] == 6
+    body = adm(env, "get", "/api/supplier-performance")
+    assert body["Thresholds"]["MinSample"] == 5 and body["Months"] == 12
+
+
+def test_p43_rfq_response_time_ignores_open_invitations(env):
+    si_supplier(env, "SI-5")
+    si_supplier(env, "SI-6")
+    s2_product(env, "SI-F", 0)
+    deadline = (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rfq = adm(env, "post", "/api/rfqs", json={"Title": "giá SI-F", "Deadline": deadline, "Suppliers": ["SI-5", "SI-6"],
+                                              "Items": [{"ProductID": "SI-F", "Quantity": 3}]})["RFQID"]
+    adm(env, "post", f"/api/rfqs/{rfq}/publish", json={})
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE rfq SET published_at = published_at - INTERVAL 30 HOUR WHERE code=%s", (rfq,))
+        cur.execute("INSERT INTO quote (rfq_id, supplier_id, version, delivery_date, submitted_at) "
+                    "SELECT r.id, s.id, 1, %s, r.published_at + INTERVAL 6 HOUR FROM rfq r JOIN supplier s "
+                    "ON s.code='SI-5' WHERE r.code=%s", (date.today() + timedelta(days=9), rfq))
+        cur.execute("INSERT INTO quote_item (quote_id, rfq_item_id, unit_price, vat_rate) "
+                    "SELECT q.id, i.id, 777, 8 FROM quote q JOIN rfq r ON r.id=q.rfq_id "
+                    "JOIN rfq_item i ON i.rfq_id=r.id WHERE r.code=%s", (rfq,))
+        conn.commit()
+        a, b = si_row(env, "SI-5"), si_row(env, "SI-6")
+        assert (a["RfqInvited"], a["RfqResponded"], a["RfqMedianHours"]) == (1, 1, 6)
+        assert (b["RfqInvited"], b["RfqResponded"], b["RfqMedianHours"]) == (0, 0, None)
+        prices = lambda: adm(env, "get", "/api/supplier-performance/prices?product_id=SI-F")
+        assert prices() == []                                             # còn hạn nộp: không lộ giá
+        cur.execute("UPDATE rfq SET deadline = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE code=%s", (rfq,))
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    assert si_row(env, "SI-6")["RfqInvited"] == 1
+    assert [(p["SupplierID"], p["Source"], p["DocumentID"], p["UnitPrice"]) for p in prices()] == \
+        [("SI-5", "QUOTE", rfq, 777)]
+
+
+def test_p43_price_history_and_access(env):
+    si_supplier(env, "SI-7")
+    s2_product(env, "SI-G", 0)
+    first = si_po(env, "SI-7", "SI-G", 1, 40, price=1000)
+    second = si_po(env, "SI-7", "SI-G", 1, -3, price=1200)
+    gone = si_po(env, "SI-7", "SI-G", 1, -3, price=5)
+    adm(env, "patch", f"/api/purchase-orders/{gone}/status", json={"Status": "Cancelled"})
+    si_po(env, "SI-7", "SI-G", 1, -3, send=False, price=6)
+    rows = adm(env, "get", "/api/supplier-performance/prices?product_id=SI-G")
+    assert [(r["DocumentID"], r["Source"], r["UnitPrice"]) for r in rows] == \
+        [(first, "PO", 1000), (second, "PO", 1200)]
+    get = lambda who, path: call(env, who, "get", path).status_code
+    assert get("admin", "/api/supplier-performance?months=0") == 400
+    assert get("admin", "/api/supplier-performance?months=abc") == 400
+    assert get("admin", "/api/supplier-performance?product_id=NOPE") == 404
+    assert get("admin", "/api/supplier-performance/prices") == 400
+    assert get("org", "/api/supplier-performance") == 403
+    assert get("org", "/api/supplier-performance/prices?product_id=SI-G") == 403

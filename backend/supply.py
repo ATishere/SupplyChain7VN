@@ -455,60 +455,6 @@ def pending_pr_quantity(cursor, order_item_id, product_id, today):
     return total, refs
 
 
-# ── Đánh giá nhà cung cấp (K28) ────────────────────────────────────────────
-def supplier_on_time(cursor, today):
-    """{supplier_id: (tỷ lệ % hoặc None, số PO đã đến hạn đánh giá)}. So với ngày HẸN BAN ĐẦU (dời ngày
-    không xóa được trễ). Đúng hạn = mọi dòng nhận đủ số lượng trước hạn; quá hạn chưa đủ = trễ."""
-    cursor.execute("""
-        SELECT i.id, i.quantity, i.expected_date AS line_date, po.expected_date AS head_date, po.id AS po_id,
-               po.supplier_id, po.status, po.sent_at, DATE(po.updated_at) AS updated_on,
-               (SELECT COUNT(*) FROM purchase_order_closure c WHERE c.po_id = po.id) AS closed
-        FROM purchase_order_item i JOIN purchase_order po ON po.id = i.po_id
-    """)
-    lines = cursor.fetchall()
-    cursor.execute("SELECT po_item_id, old_date, new_date FROM po_expected_date_history ORDER BY changed_at, id")
-    original = {}
-    for h in cursor.fetchall():
-        first = h['old_date'] or h['new_date']
-        if first:
-            original.setdefault(h['po_item_id'], first)
-    cursor.execute("""
-        SELECT gi.po_item_id, DATE(g.received_at) AS day, gi.quantity FROM goods_receipt_item gi
-        JOIN goods_receipt g ON g.id = gi.grn_id AND g.status='Posted'
-    """)
-    receipts = {}
-    for r in cursor.fetchall():
-        receipts.setdefault(r['po_item_id'], []).append((r['day'], int(r['quantity'])))
-    orders = {}
-    for l in lines:
-        due = original.get(l['id']) or l['line_date'] or l['head_date']
-        got = receipts.get(l['id'], [])
-        if not due or l['status'] == 'Draft' or (l['status'] == 'Ordered' and not l['sent_at']):
-            continue
-        if l['status'] == 'Cancelled':
-            result = False if l['updated_on'] and l['updated_on'] > due else None
-            if result is None:
-                continue
-        elif sum(q for day, q in got if day <= due) >= l['quantity']:
-            result = True
-        elif due < today or int(l['closed'] or 0):
-            result = False
-        else:
-            result = None
-        orders.setdefault((l['supplier_id'], l['po_id']), []).append(result)
-    tally = {}
-    for (supplier_id, _), results in orders.items():
-        if False in results:
-            on_time = 0
-        elif all(results):
-            on_time = 1
-        else:
-            continue
-        done, good = tally.get(supplier_id, (0, 0))
-        tally[supplier_id] = (done + 1, good + on_time)
-    return {sid: (round(100 * good / done, 2), done) for sid, (done, good) in tally.items()}
-
-
 def promise_lines(cursor, lines, reason, user_id):
     """Ghi lời hứa cho các dòng đơn Pending (giữ thứ tự ưu tiên nếu đã hứa; dòng mới xếp cuối)."""
     today = date.today()

@@ -93,6 +93,7 @@ export const NAV = [
   { id:"procurement", icon:"🧾", label:"Mua hàng (PR/PO)", group:"Mua hàng" },
   { id:"purchaseOrders", icon:"📥", label:"Nhập hàng", group:"Mua hàng" },
   { id:"rfqs",      icon:"📨", label:"Báo giá (RFQ)", group:"Mua hàng" },
+  { id:"supplierStats", icon:"📈", label:"Đánh giá NCC", group:"Mua hàng" },
   { id:"cpr",       icon:"📝", label:"Yêu cầu KH (CPR)", group:"Bán hàng" },
   { id:"orders",    icon:"🛒", label:"Đơn hàng", group:"Bán hàng" },
   { id:"returns",   icon:"↩",  label:"Trả hàng", group:"Bán hàng" },

@@ -21,6 +21,7 @@ import demand
 import finance
 import production
 import supply
+import supplier_stats
 from core_utils import (
     to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
     validate_new_password, parse_int, MAX_PASSWORD_BYTES,
@@ -2046,7 +2047,7 @@ def get_suppliers():
     cursor = conn.cursor(dictionary=True)
     cursor.execute(SUPPLIER_SELECT + " ORDER BY s.code")
     data = cursor.fetchall()
-    rates = supply.supplier_on_time(cursor, date.today())
+    rates = supplier_stats.on_time(cursor, date.today())
     for row in data:      # K28: chưa có PO đến hạn => None (không suy ra 100%)
         row['OnTimeRate'], row['OnTimeSample'] = rates.get(row.pop('SupplierPK', None), (None, 0))
     cursor.close(); conn.close()
@@ -5861,6 +5862,29 @@ def get_demand():
 @limiter.limit("60 per minute")
 def get_lost_demand():
     return admin_transaction(lambda cursor: jsonify(json_safe(demand.lost(cursor))))
+
+
+@app.route('/api/supplier-performance', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_supplier_performance():
+    def work(cursor):
+        months = positive_int(request.args.get('months') or 12, 'months', 1, 60)
+        sku = str(request.args.get('product_id') or '').strip()
+        product = live_product(cursor, sku) if sku else None
+        body = supplier_stats.scorecard(cursor, months, product['id'] if product else None)
+        return jsonify(json_safe({**body, 'ProductID': product['sku'] if product else None}))
+    return admin_transaction(work)
+
+
+@app.route('/api/supplier-performance/prices', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_supplier_prices():
+    def work(cursor):
+        sku = str(request.args.get('product_id') or '').strip()
+        if not sku:
+            raise ApiError('Cần product_id', 400)
+        return jsonify(json_safe(supplier_stats.price_history(cursor, live_product(cursor, sku)['id'])))
+    return admin_transaction(work)
 
 
 @app.route('/api/lead-times', methods=['GET'])
