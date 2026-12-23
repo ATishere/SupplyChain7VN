@@ -17,6 +17,7 @@ import mysql.connector
 from mysql.connector import IntegrityError, errorcode
 from db import get_connection
 import access
+import approvals
 import bins
 import demand
 import finance
@@ -201,6 +202,14 @@ def handle_mysql_error(e):
 @app.errorhandler(finance.FinanceError)
 def handle_finance_error(e):
     return jsonify({'error': e.message, 'code': e.status}), e.status
+
+
+@app.errorhandler(approvals.ApprovalError)
+def handle_approval_error(e):
+    body = {'error': e.message, 'code': e.status}
+    if e.error_code:
+        body['error_code'] = e.error_code
+    return jsonify(body), e.status
 
 
 @app.errorhandler(production.ProductionError)
@@ -421,7 +430,7 @@ def _flat_objects(value):
 def validate_json_body():
     """Chặn sớm dạng dữ liệu gây 500: thân không phải object, trường lồng nhau, số vô lý.
     Danh sách chỉ được phép ở `Items` (object phẳng, riêng `Lots` là danh sách object phẳng),
-    `Lots` và `Suppliers` (chuỗi)."""
+    `Lots`, `Suppliers` (chuỗi) và `Steps` của /api/workflows (mỗi bước có `Approvers` là chuỗi)."""
     if request.method not in ('POST', 'PUT', 'PATCH') or not request.path.startswith('/api/'):
         return None
     body = request.get_json(silent=True)
@@ -438,6 +447,11 @@ def validate_json_body():
                 return bad
         elif key == 'Lots' and value is not None:
             if not _flat_objects(value):
+                return bad
+        elif key == 'Steps' and request.path == '/api/workflows':
+            if not isinstance(value, list) or not all(isinstance(e, dict) and all(
+                    isinstance(v, list) and all(isinstance(n, str) and _valid_scalar(n) for n in v)
+                    if k == 'Approvers' else _valid_scalar(v) for k, v in e.items()) for e in value):
                 return bad
         elif key == 'Suppliers' and isinstance(value, list):
             if not all(isinstance(e, str) and _valid_scalar(e) for e in value):
@@ -3637,6 +3651,7 @@ def add_purchase_requisition():
                 INSERT INTO purchase_requisition_item (pr_id, line_no, product_id, quantity)
                 VALUES (%s, %s, %s, %s)
             """, (pr_pk, line_no, product_pk, quantity))
+        approvals.submit(cursor, 'PR', pr_pk, requester)
         audit(cursor, 'PR_CREATED', entity_type='pr', entity_id=str(prid)[:40])
         conn.commit()
         return jsonify({
@@ -3674,7 +3689,7 @@ def update_purchase_requisition_status(prid):
     cursor = None
     try:
         conn = get_connection()
-        conn.start_transaction()
+        conn.start_transaction(isolation_level=supply.ISOLATION)
         cursor = conn.cursor(dictionary=True)
         cursor.execute("SELECT id, status, requested_by_user_id FROM purchase_requisition WHERE code=%s FOR UPDATE",
                        (prid,))
@@ -3689,6 +3704,23 @@ def update_purchase_requisition_status(prid):
         if row['status'] not in ('Pending_Approval', 'Draft'):
             conn.rollback()
             return jsonify({'error': f'Không thể duyệt yêu cầu ở trạng thái {row["status"]}', 'code': 409}), 409
+        instance = approvals.latest(cursor, 'PR', row['id'], lock=True)
+        if new_status == 'Cancelled':
+            approvals.cancel(cursor, 'PR', row['id'])
+        elif instance and instance['status'] == 'Returned':
+            conn.rollback()
+            return jsonify({'error': 'Yêu cầu đã bị trả lại: người tạo cần sửa và trình lại (hoặc hủy)', 'code': 409}), 409
+        elif instance and instance['status'] == 'Pending':
+            # có quy trình: nút Duyệt/Từ chối cũ quyết định bước hiện tại
+            state, step_no, total = approvals.decide(
+                cursor, instance, 'Approve' if new_status == 'Approved' else 'Reject',
+                user_id_by_username(cursor, current_identity()),
+                None if new_status == 'Approved' else 'Từ chối từ danh sách yêu cầu mua')
+            if state == 'Pending':
+                audit(cursor, 'APPROVAL_STEP', entity_type='pr', entity_id=str(prid)[:40], detail=f'Step {step_no}/{total}')
+                conn.commit()
+                return jsonify({'message': f'Đã duyệt bước {step_no}/{total}, chờ bước tiếp', 'PRID': prid,
+                                'Status': row['status']})
         if new_status == 'Approved':
             approver = user_id_by_username(cursor, current_identity())
             blocked = self_approval_response(row.get('requested_by_user_id'), approver)
@@ -3835,7 +3867,7 @@ def insert_purchase_order(cursor, lines, *, supplier_pk, pr_pk, warehouse_pk, or
                                     status, shipping_fee, note, created_by_user_id)
         VALUES (%s, %s, %s, %s, %s, %s, 'Ordered', %s, %s, %s)
     """, (poid, supplier_pk, pr_pk, warehouse_pk, order_date, expected_date, shipping_fee, note,
-          user_id_by_username(cursor, get_jwt().get('sub'))))
+          creator := user_id_by_username(cursor, get_jwt().get('sub'))))
     po_pk = cursor.lastrowid
     for line_no, line in enumerate(lines, start=1):
         cursor.execute("""
@@ -3844,6 +3876,7 @@ def insert_purchase_order(cursor, lines, *, supplier_pk, pr_pk, warehouse_pk, or
             VALUES (%s, %s, %s, %s, %s, %s, %s)
         """, (po_pk, line_no, line['product_id'], line['Quantity'], line['UnitPrice'], line['vat'],
               (line_dates or {}).get(line['sku'])))
+    approvals.submit(cursor, 'PO', po_pk, creator)
     return poid, po_pk
 
 
@@ -4116,6 +4149,7 @@ def post_goods_receipt(cursor, po, requested_warehouse, receive_lines, note, use
         raise ApiError('Đơn mua đã nhận đủ hàng', 409)
     if po['status'] in ('Cancelled', 'Draft'):
         raise ApiError(f'Không thể nhận hàng cho đơn ở trạng thái {po["status"]}', 409)
+    approvals.require_approved(cursor, 'PO', po['id'])
 
     cursor.execute("""
         SELECT i.id, i.line_no, i.product_id, p.sku, p.tracking_mode, p.has_expiry, r.outstanding_qty
@@ -4346,6 +4380,19 @@ def receive_purchase_order(poid):
             conn.close()
 
 
+def cancel_purchase_order(cursor, po, poid):
+    """Hủy PO đã khóa và chưa nhận gì: tính lại lời hứa, mở lại PR nguồn, đóng hồ sơ duyệt đang chờ."""
+    product_ids = lock_po_products(cursor, po['id'])
+    cursor.execute("UPDATE purchase_order SET status='Cancelled' WHERE id=%s", (po['id'],))
+    supply.recompute(cursor, product_ids, f'PO {poid} bị hủy', user_id_by_username(cursor, current_identity()))
+    if po.get('pr_id'):        # K18: PR mở lại để lập PO thay thế
+        cursor.execute("SELECT 1 FROM purchase_order WHERE pr_id=%s AND status<>'Cancelled' LIMIT 1", (po['pr_id'],))
+        if not cursor.fetchone():
+            cursor.execute("UPDATE purchase_requisition SET status='Approved' WHERE id=%s AND status='Converted'",
+                           (po['pr_id'],))
+    approvals.cancel(cursor, 'PO', po['id'])
+
+
 @app.route('/api/purchase-orders/<poid>/status', methods=['PATCH'])
 @limiter.limit("20 per minute")
 def update_purchase_order_status(poid):
@@ -4381,6 +4428,7 @@ def update_purchase_order_status(poid):
             if po['status'] != 'Ordered':
                 conn.rollback()
                 return jsonify({'error': 'Chỉ có thể gửi đơn đang ở trạng thái Ordered', 'code': 409}), 409
+            approvals.require_approved(cursor, 'PO', po['id'])
             product_ids = lock_po_products(cursor, po['id'])
             cursor.execute("UPDATE purchase_order SET sent_at=NOW() WHERE id=%s", (po['id'],))
             supply.recompute(cursor, product_ids, f'PO {poid} đã gửi nhà cung cấp',
@@ -4398,16 +4446,7 @@ def update_purchase_order_status(poid):
             if po['status'] not in ('Draft', 'Ordered'):
                 conn.rollback()
                 return jsonify({'error': f'Không thể hủy đơn ở trạng thái {po["ApiStatus"]}', 'code': 409}), 409
-            product_ids = lock_po_products(cursor, po['id'])
-            cursor.execute("UPDATE purchase_order SET status='Cancelled' WHERE id=%s", (po['id'],))
-            supply.recompute(cursor, product_ids, f'PO {poid} bị hủy',
-                             user_id_by_username(cursor, current_identity()))
-            if po.get('pr_id'):        # K18: PR mở lại để lập PO thay thế
-                cursor.execute("SELECT 1 FROM purchase_order WHERE pr_id=%s AND status<>'Cancelled' LIMIT 1",
-                               (po['pr_id'],))
-                if not cursor.fetchone():
-                    cursor.execute("UPDATE purchase_requisition SET status='Approved' "
-                                   "WHERE id=%s AND status='Converted'", (po['pr_id'],))
+            cancel_purchase_order(cursor, po, poid)
         audit(cursor, 'PO_STATUS_CHANGED', entity_type='po', entity_id=poid,
               from_status=po['ApiStatus'], to_status=new_status)
         conn.commit()
@@ -5984,6 +6023,7 @@ def post_replenishment_decision(sku):
             pr_pk = cursor.lastrowid
             cursor.execute("INSERT INTO purchase_requisition_item (pr_id, line_no, product_id, quantity) "
                            "VALUES (%s, 1, %s, %s)", (pr_pk, product['id'], quantity))
+            approvals.submit(cursor, 'PR', pr_pk, user_id)
             audit(cursor, 'PR_CREATED', entity_type='pr', entity_id=prid, detail=f'Replenishment of {sku}')
         cursor.execute("INSERT INTO replenishment_decision (product_id, decision, suggested_qty, quantity, reason, "
                        "inputs, pr_id, client_key, decided_by_user_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -5992,6 +6032,165 @@ def post_replenishment_decision(sku):
         message = f'Đã tạo yêu cầu mua {prid}' if prid else 'Đã bỏ qua đề xuất'
         return jsonify({'message': message, 'PRID': prid}), 201
     return run_transaction(work)
+
+
+def current_user_id(cursor):
+    return user_id_by_username(cursor, current_identity())
+
+
+def admin_body(allowed):
+    clean, err_msg = extract_whitelisted_fields(request.get_json(silent=True) or {}, allowed)
+    if err_msg:
+        raise ApiError(err_msg, 400)
+    return clean
+
+
+@app.route('/api/workflows', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_workflows():
+    return admin_transaction(lambda cursor: jsonify(json_safe(approvals.definitions(cursor))))
+
+
+@app.route('/api/workflows', methods=['POST'])
+@limiter.limit("20 per minute")
+def publish_workflow():
+    def work(cursor):
+        data = admin_body({'DocType', 'Steps'})
+        doc_type = str(data.get('DocType') or '')
+        version = approvals.publish(cursor, doc_type, data.get('Steps'), current_user_id(cursor))
+        audit(cursor, 'WORKFLOW_PUBLISHED', entity_type='workflow', entity_id=doc_type,
+              detail=f"v{version} {json.dumps(data.get('Steps'), ensure_ascii=False)}"[:255])
+        return jsonify({'message': f'Đã bật phiên bản {version}', 'Version': version}), 201
+    return admin_transaction(work)
+
+
+@app.route('/api/workflows/<doc_type>/disable', methods=['POST'])
+@limiter.limit("20 per minute")
+def disable_workflow(doc_type):
+    def work(cursor):
+        approvals.disable(cursor, doc_type)
+        audit(cursor, 'WORKFLOW_DISABLED', entity_type='workflow', entity_id=doc_type)
+        return jsonify({'message': 'Đã tắt quy trình; chứng từ đang chờ vẫn theo quy trình cũ của nó'})
+    return admin_transaction(work)
+
+
+@app.route('/api/approvals', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_approvals():
+    return admin_transaction(lambda cursor: jsonify(json_safe(approvals.inbox(cursor, current_user_id(cursor)))))
+
+
+@app.route('/api/approvals/<int:approval_id>', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_approval(approval_id):
+    return admin_transaction(lambda cursor: jsonify(json_safe({'History': approvals.history(cursor, approval_id)})))
+
+
+@app.route('/api/approvals/<int:approval_id>/decision', methods=['POST'])
+@limiter.limit("30 per minute")
+def decide_approval(approval_id):
+    def work(cursor):
+        data = admin_body({'Decision', 'StepNo', 'Note'})
+        cursor.execute("SELECT doc_type, doc_id FROM approval_instance WHERE id=%s", (approval_id,))
+        ref = cursor.fetchone()
+        if not ref:
+            raise ApiError('Không tìm thấy hồ sơ duyệt', 404)
+        # khóa chứng từ trước, hồ sơ sau (cùng thứ tự với các thao tác khác trên chứng từ)
+        table = 'purchase_requisition' if ref['doc_type'] == 'PR' else 'purchase_order'
+        cursor.execute(f"SELECT * FROM {table} WHERE id=%s FOR UPDATE", (ref['doc_id'],))
+        document = cursor.fetchone()
+        instance = approvals.latest(cursor, ref['doc_type'], ref['doc_id'], lock=True)
+        if not instance or instance['id'] != approval_id or instance['status'] != 'Pending':
+            raise ApiError('Hồ sơ này không còn chờ duyệt', 409)
+        note = str(data.get('Note') or '').strip()[:255] or None
+        user_id = current_user_id(cursor)
+        state, step_no, total = approvals.decide(cursor, instance, data.get('Decision'), user_id, note,
+                                                 positive_int(data.get('StepNo'), 'StepNo', 1, approvals.MAX_STEPS))
+        if ref['doc_type'] == 'PR' and state != 'Pending':
+            if state == 'Approved':
+                cursor.execute("UPDATE purchase_requisition SET status='Approved', approved_by_user_id=%s, "
+                               "approved_at=NOW() WHERE id=%s", (user_id, document['id']))
+            else:
+                cursor.execute("UPDATE purchase_requisition SET status=%s WHERE id=%s",
+                               ('Rejected' if state == 'Rejected' else 'Draft', document['id']))
+        elif ref['doc_type'] == 'PO' and state == 'Rejected':
+            cancel_purchase_order(cursor, document, document['code'])
+        audit(cursor, 'APPROVAL_DECIDED', entity_type=ref['doc_type'].lower(), entity_id=document['code'],
+              to_status=state, detail=f'Step {step_no}/{total} {note or ""}'[:255])
+        message = f'Đã duyệt bước {step_no}/{total}' if state == 'Pending' else 'Đã ghi quyết định'
+        return jsonify({'message': message, 'Status': state})
+    return admin_transaction(work)
+
+
+@app.route('/api/purchase-requisitions/<prid>/resubmit', methods=['POST'])
+@limiter.limit("20 per minute")
+def resubmit_purchase_requisition(prid):
+    def work(cursor):
+        data = admin_body({'Items'})
+        cursor.execute("SELECT id, status, requested_by_user_id FROM purchase_requisition WHERE code=%s FOR UPDATE",
+                       (prid,))
+        pr = cursor.fetchone()
+        if not pr:
+            raise ApiError('Không tìm thấy yêu cầu mua hàng', 404)
+        user_id = current_user_id(cursor)
+        if pr['requested_by_user_id'] != user_id:
+            raise ApiError('Chỉ người tạo được sửa và trình lại', 403)
+        instance = approvals.latest(cursor, 'PR', pr['id'], lock=True)
+        if pr['status'] != 'Draft' or not instance or instance['status'] != 'Returned':
+            raise ApiError('Chỉ trình lại được yêu cầu đã bị trả lại', 409)
+        items = data.get('Items')
+        if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+            raise ApiError('Items phải là danh sách {LineNo, Quantity}', 400)
+        for entry in items:
+            line_no = positive_int(entry.get('LineNo'), 'LineNo', 1, 50)
+            quantity = positive_int(entry.get('Quantity'), 'Quantity')
+            cursor.execute("SELECT id FROM purchase_requisition_item WHERE pr_id=%s AND line_no=%s",
+                           (pr['id'], line_no))
+            line = cursor.fetchone()
+            if not line:
+                raise ApiError(f'Không có dòng {line_no}', 400)
+            cursor.execute("UPDATE purchase_requisition_item SET quantity=%s WHERE id=%s", (quantity, line['id']))
+            cursor.execute("UPDATE purchase_requisition_source SET quantity=%s WHERE pr_item_id=%s",
+                           (quantity, line['id']))
+        cursor.execute("UPDATE purchase_requisition SET status='Pending_Approval' WHERE id=%s", (pr['id'],))
+        approvals.submit(cursor, 'PR', pr['id'], user_id)
+        audit(cursor, 'PR_RESUBMITTED', entity_type='pr', entity_id=str(prid)[:40])
+        return jsonify({'message': 'Đã trình lại', 'PRID': prid})
+    return admin_transaction(work)
+
+
+@app.route('/api/delegations', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_delegations():
+    def work(cursor):
+        user_id = current_user_id(cursor)
+        return jsonify(json_safe({'Delegations': approvals.delegations(cursor, user_id),
+                                  'Users': list(approvals.admins(cursor))}))
+    return admin_transaction(work)
+
+
+@app.route('/api/delegations', methods=['POST'])
+@limiter.limit("20 per minute")
+def add_delegation():
+    def work(cursor):
+        data = admin_body({'ToUser', 'StartDate', 'EndDate', 'Reason'})
+        new_id = approvals.delegate(cursor, current_user_id(cursor), str(data.get('ToUser') or ''),
+                                    data.get('StartDate'), data.get('EndDate'),
+                                    str(data.get('Reason') or '').strip()[:255])
+        audit(cursor, 'DELEGATION_CREATED', entity_type='delegation', entity_id=str(new_id),
+              detail=f"To {data.get('ToUser')} {data.get('StartDate')}..{data.get('EndDate')}")
+        return jsonify({'message': 'Đã ủy quyền', 'DelegationID': new_id}), 201
+    return admin_transaction(work)
+
+
+@app.route('/api/delegations/<int:delegation_id>/revoke', methods=['POST'])
+@limiter.limit("20 per minute")
+def revoke_delegation(delegation_id):
+    def work(cursor):
+        approvals.revoke(cursor, delegation_id, current_user_id(cursor))
+        audit(cursor, 'DELEGATION_REVOKED', entity_type='delegation', entity_id=str(delegation_id))
+        return jsonify({'message': 'Đã thu hồi ủy quyền'})
+    return admin_transaction(work)
 
 
 @app.route('/api/lead-times', methods=['GET'])
@@ -6776,6 +6975,7 @@ def create_shortage_requisition(oid):
                            "VALUES (%s, %s, %s, %s)", (pr_pk, line_no, line['product_id'], quantity))
             cursor.execute("INSERT INTO purchase_requisition_source (pr_item_id, order_item_id, quantity) "
                            "VALUES (%s, %s, %s)", (cursor.lastrowid, line['id'], quantity))
+        approvals.submit(cursor, 'PR', pr_pk, user_id)
         audit(cursor, 'PR_CREATED', entity_type='pr', entity_id=prid, detail=f'Shortage of order {oid}')
         return jsonify({'message': 'Đã tạo yêu cầu mua cho phần thiếu', 'PRID': prid, 'Lines': report}), 201
 

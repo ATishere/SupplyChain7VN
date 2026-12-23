@@ -2659,3 +2659,195 @@ def test_p42_excess_stock_and_manufactured_goods(env):
     item = rp(env, fg)
     assert item["Manufactured"] is True
     decide(env, fg, ok=(409,), Decision="Accept", ClientKey="rpm-a")
+
+
+# ── Phase 4.5: quy trình phê duyệt ────────────────────────────────────────
+@pytest.fixture
+def flow(env):
+    """Ba admin: admin (người tạo), boss, third. Tắt quy trình sau mỗi test để không ảnh hưởng test khác."""
+    if "third" not in env["state"]:
+        assert _new_user(env, "third.admin", "admin").status_code == 201
+        _as(env, "third", "third.admin")
+        assert _new_user(env, "fourth.admin", "admin").status_code == 201
+        _as(env, "fourth", "fourth.admin")
+        s2_product(env, "WF-1")
+    yield lambda doc, *steps: adm(env, "post", "/api/workflows", json={"DocType": doc, "Steps": list(steps)})
+    for doc in ("PR", "PO"):
+        adm(env, "post", f"/api/workflows/{doc}/disable", json={})
+
+
+def step(approvers, minimum=0, hours=24, name="Duyệt"):
+    return {"Name": name, "MinAmount": minimum, "DueHours": hours, "Approvers": list(approvers)}
+
+
+def wf_pr(env, qty=2):
+    return adm(env, "post", "/api/purchase-requisitions",
+               json={"Items": [{"ProductID": "WF-1", "Quantity": qty}]})["PRID"]
+
+
+def pr_state(env, prid):
+    return sql(env, "SELECT status FROM purchase_requisition WHERE code=%s", (prid,))[0]["status"]
+
+
+def inbox_row(env, doc, who="admin"):
+    body = call(env, who, "get", "/api/approvals").get_json()
+    return next(r for r in body["Pending"] + body["Recent"] if r["DocumentID"] == doc)
+
+
+def act(env, who, doc, decision="Approve", **extra):
+    row = inbox_row(env, doc)
+    return call(env, who, "post", f"/api/approvals/{row['ApprovalID']}/decision",
+                json={"Decision": decision, "StepNo": row["StepNo"], **extra})
+
+
+def patch_pr(env, who, prid, value):
+    return call(env, who, "patch", f"/api/purchase-requisitions/{prid}/status", json={"Status": value})
+
+
+def test_p45_definition_rules_and_versions(env, flow):
+    post = lambda **b: call(env, "admin", "post", "/api/workflows", json={"DocType": "PR", **b}).status_code
+    assert post(Steps=[]) == 400
+    assert post(Steps=[step(["org.manager"])]) == 400                     # không phải admin
+    assert post(Steps=[step(["boss"], minimum=5)]) == 400                 # bước 1 phải từ 0
+    assert post(Steps=[step(["boss", "boss"])]) == 400
+    assert post(Steps=[step(["boss"], hours=0)]) == 400
+    assert call(env, "org", "get", "/api/workflows").status_code == 403
+    assert call(env, "org", "get", "/api/approvals").status_code == 403
+    first = flow("PR", step(["boss"]))["Version"]
+    old = wf_pr(env)
+    assert flow("PR", step(["third.admin"]))["Version"] == first + 1
+    assert act(env, "third", old).status_code == 403                      # chứng từ cũ giữ phiên bản cũ
+    assert act(env, "boss", old).status_code == 200 and pr_state(env, old) == "Approved"
+
+
+def test_p45_old_rules_apply_without_a_workflow_and_to_older_documents(env, flow):
+    before = wf_pr(env)
+    flow("PR", step(["third.admin"]))
+    assert patch_pr(env, "admin", before, "Approved").status_code == 403   # vẫn cấm tự duyệt
+    assert patch_pr(env, "boss", before, "Approved").status_code == 200
+
+
+def test_p45_amount_adds_a_step_and_nobody_skips_it(env, flow):
+    flow("PR", step(["boss", "third.admin", "admin"]), step(["boss", "third.admin"], minimum=5000, name="Giám đốc"))
+    small, big = wf_pr(env, 2), wf_pr(env, 9)                             # giá niêm yết 1000
+    assert (inbox_row(env, small)["StepCount"], inbox_row(env, big)["StepCount"]) == (1, 2)
+    assert patch_pr(env, "fourth", big, "Approved").status_code == 403     # admin ngoài danh sách
+    assert patch_pr(env, "admin", big, "Approved").status_code == 403      # người tạo
+    assert patch_pr(env, "boss", big, "Approved").status_code == 200
+    assert pr_state(env, big) == "Pending_Approval"
+    assert patch_pr(env, "boss", big, "Approved").status_code == 403       # một người không duyệt hai bước
+    row = inbox_row(env, big)
+    stale = call(env, "third", "post", f"/api/approvals/{row['ApprovalID']}/decision",
+                 json={"Decision": "Approve", "StepNo": 1})
+    assert stale.status_code == 409
+    assert act(env, "third", big).status_code == 200 and pr_state(env, big) == "Approved"
+    history = adm(env, "get", f"/api/approvals/{row['ApprovalID']}")["History"]
+    assert [(h["StepNo"], h["Action"], h["Actor"]) for h in history] == \
+        [(1, "Approve", "boss"), (2, "Approve", "third.admin")]
+
+
+def test_p45_return_edit_resubmit_and_reject(env, flow):
+    flow("PR", step(["boss"]))
+    pr = wf_pr(env, 8)
+    assert act(env, "boss", pr, "Return").status_code == 400               # thiếu lý do
+    assert act(env, "boss", pr, "Return", Note="mua ít thôi").status_code == 200
+    assert pr_state(env, pr) == "Draft"
+    assert patch_pr(env, "boss", pr, "Approved").status_code == 409        # không duyệt tắt bản đã trả
+    redo = lambda who, qty: call(env, who, "post", f"/api/purchase-requisitions/{pr}/resubmit",
+                                 json={"Items": [{"LineNo": 1, "Quantity": qty}]})
+    assert inbox_row(env, pr)["ResubmitLines"] == [{"LineNo": 1, "ProductID": "WF-1", "Quantity": 8}]
+    assert inbox_row(env, pr, "boss")["ResubmitLines"] == []
+    assert redo("boss", 3).status_code == 403
+    assert redo("admin", 0).status_code == 400
+    assert redo("admin", 3).status_code == 200
+    assert redo("admin", 3).status_code == 409
+    assert inbox_row(env, pr)["Amount"] == 3000 and pr_state(env, pr) == "Pending_Approval"
+    assert act(env, "boss", pr, "Reject", Note="không cần").status_code == 200
+    assert pr_state(env, pr) == "Rejected"
+
+
+def test_p45_delegation_is_dated_and_cannot_beat_self_approval(env, flow):
+    flow("PR", step(["boss"]))
+    pr = wf_pr(env)
+    assert act(env, "fourth", pr).status_code == 403
+    give = lambda who, to, start=0, end=5: call(env, who, "post", "/api/delegations", json={
+        "ToUser": to, "StartDate": day(start), "EndDate": day(end), "Reason": "nghỉ phép"})
+    assert give("boss", "boss").status_code == 400
+    assert give("boss", "fourth.admin", 0, 200).status_code == 400
+    assert give("boss", "admin").status_code == 201
+    assert act(env, "admin", pr).status_code == 403                        # người tạo, dù được ủy quyền
+    later_one = give("boss", "fourth.admin", 2, 5)
+    assert later_one.status_code == 201 and act(env, "fourth", pr).status_code == 403
+    now = give("boss", "fourth.admin").get_json()["DelegationID"]
+    assert call(env, "third", "post", f"/api/delegations/{now}/revoke", json={}).status_code == 404
+    assert act(env, "fourth", pr).status_code == 200
+    body = adm(env, "get", f"/api/approvals/{inbox_row(env, pr)['ApprovalID']}")
+    assert body["History"][0]["OnBehalfOf"] == "boss"
+    for d in call(env, "boss", "get", "/api/delegations").get_json()["Delegations"]:
+        assert call(env, "boss", "post", f"/api/delegations/{d['DelegationID']}/revoke", json={}).status_code == 200
+
+
+def test_p45_locked_approver_cannot_keep_approving_through_a_delegate(env, flow):
+    flow("PR", step(["third.admin"]))
+    pr = wf_pr(env)
+    given = call(env, "third", "post", "/api/delegations", json={
+        "ToUser": "fourth.admin", "StartDate": day(0), "EndDate": day(1), "Reason": "đi công tác"})
+    assert given.status_code == 201
+    execute(env, "UPDATE app_user SET status='Locked' WHERE username='third.admin'")
+    try:
+        assert act(env, "fourth", pr).status_code == 403
+    finally:
+        execute(env, "UPDATE app_user SET status='Active' WHERE username='third.admin'")
+    assert act(env, "fourth", pr).status_code == 200
+
+
+def test_p45_purchase_order_cannot_be_sent_or_received_before_approval(env, flow):
+    flow("PO", step(["boss"]), step(["third.admin"], minimum=1_000_000))
+    po = s2_po(env, "WF-1", 4, send=False)
+    send = lambda: call(env, "admin", "patch", f"/api/purchase-orders/{po}/status", json={"Status": "Sent"})
+    receive = lambda: call(env, "admin", "post", f"/api/purchase-orders/{po}/receipts",
+                           json={"Items": [{"ProductID": "WF-1", "QuantityReceived": 1}]})
+    assert send().status_code == 409 and receive().status_code == 409
+    assert call(env, "admin", "patch", f"/api/purchase-orders/{po}/receive", json={}).status_code == 409
+    assert act(env, "boss", po, "Return", Note="x").status_code == 400
+    assert act(env, "boss", po).status_code == 200
+    assert send().status_code == 200 and receive().status_code == 201
+
+
+def test_p45_rejected_order_is_cancelled_and_frees_its_requisition(env, flow):
+    pr = wf_pr(env)
+    assert patch_pr(env, "boss", pr, "Approved").status_code == 200
+    flow("PO", step(["boss"]))
+    po = adm(env, "post", "/api/purchase-orders", json={"SupplierID": "S-S2", "PRID": pr})["POID"]
+    assert pr_state(env, pr) == "Converted"
+    assert act(env, "boss", po, "Reject", Note="giá cao").status_code == 200
+    assert sql(env, "SELECT status FROM purchase_order WHERE code=%s", (po,))[0]["status"] == "Cancelled"
+    assert pr_state(env, pr) == "Approved"
+
+
+def test_p45_overdue_is_flagged_and_cancel_closes_the_record(env, flow):
+    flow("PR", step(["boss"], hours=1))
+    pr = wf_pr(env)
+    assert inbox_row(env, pr)["Overdue"] is False
+    execute(env, "UPDATE approval_step SET due_at = due_at - INTERVAL 3 HOUR WHERE instance_id=%s",
+            (inbox_row(env, pr)["ApprovalID"],))
+    late = inbox_row(env, pr)
+    assert late["Overdue"] is True and late["WaitingHours"] >= 2 and pr_state(env, pr) == "Pending_Approval"
+    assert patch_pr(env, "admin", pr, "Cancelled").status_code == 200
+    assert inbox_row(env, pr)["Status"] == "Cancelled"
+
+
+def test_p45_two_approvers_at_once_count_one_step_each(env, flow):
+    flow("PR", step(["boss", "third.admin"]))
+    pr = wf_pr(env)
+    codes = []
+    threads = [threading.Thread(target=lambda w=w: codes.append(patch_pr(env, w, pr, "Approved").status_code))
+               for w in ("boss", "third")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert 200 in codes
+    assert sql(env, "SELECT COUNT(*) AS n FROM approval_action x JOIN approval_instance a ON a.id=x.instance_id "
+                    "JOIN purchase_requisition r ON r.id=a.doc_id AND a.doc_type='PR' WHERE r.code=%s",
+               (pr,))[0]["n"] == 1

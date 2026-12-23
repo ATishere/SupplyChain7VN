@@ -22,6 +22,7 @@ const P = {
   inventory: "M9 3h6v3H9zM6 5H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-1M8 12h8M8 16h5",
   stocktake: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
   receivables: "M3 7h18v12H3zM3 11h18M7 15h4",
+  approvals: "M9 12l2 2 4-4M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
   replenishment: "M21 12a9 9 0 0 1-15 6.7L3 16M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M3 21v-5h5",
   supplierStats: "M3 3v18h18M7 15l4-4 3 3 6-7",
   production: "M3 21V9l6 4V9l6 4V5h6v16z",
