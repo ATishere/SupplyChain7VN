@@ -3,7 +3,7 @@ import re
 import unicodedata
 import time
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from flask import Flask, jsonify, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_cors import CORS
@@ -385,7 +385,7 @@ def _valid_scalar(value):
 @app.before_request
 def validate_json_body():
     """Chặn sớm dạng dữ liệu gây 500: thân không phải object, trường lồng nhau, số vô lý.
-    Chỉ `Items` được là danh sách (các object phẳng)."""
+    Danh sách chỉ được phép ở `Items` (object phẳng) và `Suppliers` (chuỗi)."""
     if request.method not in ('POST', 'PUT', 'PATCH') or not request.path.startswith('/api/'):
         return None
     body = request.get_json(silent=True)
@@ -398,6 +398,9 @@ def validate_json_body():
         if key == 'Items' and value is not None:
             if not isinstance(value, list) or not all(
                     isinstance(e, dict) and all(_valid_scalar(v) for v in e.values()) for e in value):
+                return bad
+        elif key == 'Suppliers' and isinstance(value, list):
+            if not all(isinstance(e, str) and _valid_scalar(e) for e in value):
                 return bad
         elif not _valid_scalar(value):
             return bad
@@ -3757,6 +3760,27 @@ def purchase_price(cursor, supplier_pk, product_pk, list_price, requested, line_
     return price, source
 
 
+def insert_purchase_order(cursor, lines, *, supplier_pk, pr_pk, warehouse_pk, order_date, expected_date,
+                          shipping_fee, note, line_dates=None):
+    """Ghi đơn mua và các dòng (chưa gửi) trong giao dịch hiện tại. Trả (mã, khóa nội bộ)."""
+    poid = next_code(cursor, 'PO', 'PO')
+    cursor.execute("""
+        INSERT INTO purchase_order (code, supplier_id, pr_id, warehouse_id, order_date, expected_date,
+                                    status, shipping_fee, note, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s, 'Ordered', %s, %s, %s)
+    """, (poid, supplier_pk, pr_pk, warehouse_pk, order_date, expected_date, shipping_fee, note,
+          user_id_by_username(cursor, get_jwt().get('sub'))))
+    po_pk = cursor.lastrowid
+    for line_no, line in enumerate(lines, start=1):
+        cursor.execute("""
+            INSERT INTO purchase_order_item (po_id, line_no, product_id, quantity, unit_price, vat_rate,
+                                             expected_date)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (po_pk, line_no, line['product_id'], line['Quantity'], line['UnitPrice'], line['vat'],
+              (line_dates or {}).get(line['sku'])))
+    return poid, po_pk
+
+
 @app.route('/api/purchase-orders', methods=['POST'])
 @limiter.limit("10 per minute")
 def add_purchase_order():
@@ -3876,21 +3900,9 @@ def add_purchase_order():
                 lines.append({'product_id': prod['id'], 'sku': sku, 'Quantity': quantity,
                               'UnitPrice': unit_price, 'PriceSource': source, 'vat': prod['rate']})
 
-        poid = next_code(cursor, 'PO', 'PO')
-        cursor.execute("""
-            INSERT INTO purchase_order (code, supplier_id, pr_id, warehouse_id, order_date, expected_date,
-                                        status, shipping_fee, note, created_by_user_id)
-            VALUES (%s, %s, %s, %s, %s, %s, 'Ordered', %s, %s, %s)
-        """, (poid, supplier_pk, pr_pk, warehouse_pk, order_date, expected_date, shipping_fee, notes,
-              user_id_by_username(cursor, get_jwt().get('sub'))))
-        po_pk = cursor.lastrowid
-        for line_no, line in enumerate(lines, start=1):
-            cursor.execute("""
-                INSERT INTO purchase_order_item (po_id, line_no, product_id, quantity, unit_price, vat_rate,
-                                                 expected_date)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-            """, (po_pk, line_no, line['product_id'], line['Quantity'], line['UnitPrice'], line['vat'],
-                  line_dates.get(line['sku'])))
+        poid, po_pk = insert_purchase_order(
+            cursor, lines, supplier_pk=supplier_pk, pr_pk=pr_pk, warehouse_pk=warehouse_pk, order_date=order_date,
+            expected_date=expected_date, shipping_fee=shipping_fee, note=notes, line_dates=line_dates)
         if pr_pk:
             cursor.execute("UPDATE purchase_requisition SET status='Converted' WHERE id=%s", (pr_pk,))
         audit(cursor, 'PO_CREATED', entity_type='po', entity_id=str(poid)[:40])
@@ -4786,6 +4798,522 @@ def decide_po_date_proposal(poid, response_id):
               to_status=decision, detail=f'Response={response_id}')
         return jsonify({'message': 'Đã duyệt đề xuất' if decision == 'Approve' else 'Đã từ chối đề xuất',
                         'POID': poid, 'ChangedLines': changed, 'AffectedPromises': affected})
+    return run_transaction(work)
+
+
+# ══════════════════════════════════════════════════════
+#  Phase 3.2: yêu cầu báo giá (RFQ)
+# ══════════════════════════════════════════════════════
+
+def utc_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def utc_iso(value):
+    return value.strftime('%Y-%m-%dT%H:%M:%SZ') if value else None
+
+
+def parse_deadline(value):
+    """ISO 8601 có múi giờ -> UTC không múi giờ; phải ở tương lai."""
+    try:
+        moment = datetime.fromisoformat(str(value or '').replace('Z', '+00:00'))
+    except ValueError:
+        raise ApiError('Deadline phải là thời điểm ISO 8601, ví dụ 2027-01-15T17:00:00Z', 400)
+    if moment.tzinfo is None:
+        raise ApiError('Deadline cần có múi giờ (Z hoặc +07:00)', 400)
+    moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    if moment <= utc_now():
+        raise ApiError('Deadline phải ở tương lai', 400)
+    return moment
+
+
+def rfq_status(rfq):
+    """Không có job nền: đã phát hành mà qua hạn thì coi là đã đóng."""
+    if rfq['status'] == 'Published' and rfq['deadline'] <= utc_now():
+        return 'Closed'
+    return rfq['status']
+
+
+RFQ_SELECT = """
+    SELECT r.id, r.code, r.title, r.deadline, r.status, r.note, r.close_reason, r.published_at, r.created_at,
+           r.pr_id, r.warehouse_id, r.created_by_user_id, pr.code AS pr_code, w.code AS warehouse_code,
+           u.username AS created_by
+    FROM rfq r
+    LEFT JOIN purchase_requisition pr ON pr.id = r.pr_id
+    LEFT JOIN warehouse w ON w.id = r.warehouse_id
+    LEFT JOIN app_user u ON u.id = r.created_by_user_id
+"""
+
+
+def find_rfq(cursor, code, lock=False):
+    if lock:        # khóa riêng dòng RFQ để không khóa lây bảng nối
+        cursor.execute("SELECT id FROM rfq WHERE code=%s FOR UPDATE", (code,))
+        cursor.fetchone()
+    cursor.execute(RFQ_SELECT + " WHERE r.code=%s", (code,))
+    rfq = cursor.fetchone()
+    if not rfq:
+        raise ApiError('Không tìm thấy yêu cầu báo giá', 404)
+    return rfq
+
+
+def rfq_items(cursor, rfq_pk):
+    cursor.execute("""
+        SELECT i.id, i.line_no, i.product_id, i.quantity, i.needed_date, p.sku, p.name, u.code AS unit, t.rate
+        FROM rfq_item i
+        JOIN product p ON p.id = i.product_id
+        JOIN unit_of_measure u ON u.id = p.uom_id
+        JOIN tax_rate t ON t.id = p.tax_rate_id
+        WHERE i.rfq_id=%s ORDER BY i.line_no
+    """, (rfq_pk,))
+    return cursor.fetchall()
+
+
+def rfq_item_view(item):
+    return {'LineNo': item['line_no'], 'ProductID': item['sku'], 'ProductName': item['name'], 'Unit': item['unit'],
+            'Quantity': item['quantity'], 'NeededDate': item['needed_date']}
+
+
+def rfq_quotes(cursor, rfq_pk, supplier_pk=None):
+    """Mọi phiên bản báo giá (của một nhà cung cấp nếu nêu), cũ trước; kèm các dòng."""
+    cursor.execute(f"""
+        SELECT q.id, q.supplier_id, q.version, q.delivery_date, q.lead_time_days, q.note, q.submitted_at,
+               s.code AS supplier_code, s.name AS supplier_name, s.status AS supplier_status, s.deleted_at
+        FROM quote q JOIN supplier s ON s.id = q.supplier_id
+        WHERE q.rfq_id=%s{' AND q.supplier_id=%s' if supplier_pk else ''} ORDER BY q.supplier_id, q.version
+    """, (rfq_pk, supplier_pk) if supplier_pk else (rfq_pk,))
+    quotes = cursor.fetchall()
+    cursor.execute("""
+        SELECT qi.quote_id, i.line_no, i.quantity, qi.unit_price, qi.vat_rate, qi.min_quantity
+        FROM quote_item qi
+        JOIN quote q ON q.id = qi.quote_id
+        JOIN rfq_item i ON i.id = qi.rfq_item_id
+        WHERE q.rfq_id=%s ORDER BY i.line_no
+    """, (rfq_pk,))
+    lines = {}
+    for row in cursor.fetchall():
+        lines.setdefault(row['quote_id'], []).append(row)
+    for quote in quotes:
+        quote['lines'] = lines.get(quote['id'], [])
+    return quotes
+
+
+def latest_quotes(quotes):
+    return list({q['supplier_id']: q for q in quotes}.values())
+
+
+def quote_view(quote):
+    items, total, tax = [], Decimal(0), Decimal(0)
+    for line in quote['lines']:
+        net = line['unit_price'] * line['quantity']
+        vat = (net * line['vat_rate'] / 100).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        total, tax = total + net, tax + vat
+        items.append({'LineNo': line['line_no'], 'UnitPrice': line['unit_price'], 'VatRate': line['vat_rate'],
+                      'MinQuantity': line['min_quantity'], 'LineTotal': net})
+    return {'QuoteID': quote['id'], 'Version': quote['version'], 'DeliveryDate': quote['delivery_date'],
+            'LeadTimeDays': quote['lead_time_days'], 'Note': quote['note'],
+            'SubmittedAt': utc_iso(quote['submitted_at']), 'Items': items,
+            'TotalAmount': total, 'TaxAmount': tax, 'GrandTotal': total + tax}
+
+
+def quote_issues(quote):
+    """Lý do một báo giá không được chọn; rỗng là chọn được."""
+    issues = []
+    if quote['supplier_status'] != 'Active' or quote['deleted_at']:
+        issues.append('Nhà cung cấp đã ngừng hoạt động')
+    if quote['delivery_date'] < date.today():
+        issues.append('Ngày giao đã qua')
+    for line in quote['lines']:
+        if line['min_quantity'] > line['quantity']:
+            issues.append(f"Dòng {line['line_no']}: số tối thiểu {line['min_quantity']} "
+                          f"lớn hơn số cần {line['quantity']}")
+    return issues
+
+
+def rfq_award_of(cursor, rfq_pk):
+    cursor.execute("""
+        SELECT a.quote_id, a.reason, a.awarded_at, u.username, po.code AS po_code, po.sent_at,
+               po.status AS po_status, s.id AS supplier_pk, s.code AS supplier_code, s.name AS supplier_name
+        FROM rfq_award a
+        JOIN purchase_order po ON po.id = a.po_id
+        JOIN quote q ON q.id = a.quote_id
+        JOIN supplier s ON s.id = q.supplier_id
+        LEFT JOIN app_user u ON u.id = a.awarded_by_user_id
+        WHERE a.rfq_id=%s
+    """, (rfq_pk,))
+    return cursor.fetchone()
+
+
+def rfq_admin_view(cursor, rfq):
+    status = rfq_status(rfq)
+    visible = status in ('Closed', 'Awarded') or (status == 'Cancelled' and rfq['deadline'] <= utc_now())
+    cursor.execute("SELECT s.code AS SupplierID, s.name AS SupplierName FROM rfq_invite v "
+                   "JOIN supplier s ON s.id = v.supplier_id WHERE v.rfq_id=%s ORDER BY s.code", (rfq['id'],))
+    invites = cursor.fetchall()
+    quotes = latest_quotes(rfq_quotes(cursor, rfq['id']))
+    if visible:
+        shown = [dict(quote_view(q), SupplierID=q['supplier_code'], SupplierName=q['supplier_name'],
+                      Issues=quote_issues(q)) for q in quotes]
+        shown.sort(key=lambda q: (q['GrandTotal'], q['DeliveryDate']))
+    else:           # giấu giá tới hạn: chỉ cho biết ai đã nộp
+        shown = [{'SupplierID': q['supplier_code'], 'SupplierName': q['supplier_name'], 'Version': q['version'],
+                  'SubmittedAt': utc_iso(q['submitted_at'])} for q in quotes]
+    award = rfq_award_of(cursor, rfq['id'])
+    return {'RFQID': rfq['code'], 'Title': rfq['title'], 'Status': status, 'Deadline': utc_iso(rfq['deadline']),
+            'PRID': rfq['pr_code'], 'WarehouseID': rfq['warehouse_code'], 'Note': rfq['note'],
+            'CreatedBy': rfq['created_by'], 'CloseReason': rfq['close_reason'], 'PricesVisible': visible,
+            'Items': [rfq_item_view(i) for i in rfq_items(cursor, rfq['id'])], 'Invites': invites, 'Quotes': shown,
+            'Award': award and {'QuoteID': award['quote_id'], 'SupplierID': award['supplier_code'],
+                                'SupplierName': award['supplier_name'], 'POID': award['po_code'],
+                                'Reason': award['reason'], 'By': award['username'], 'At': award['awarded_at']}}
+
+
+def usable_supplier_ids(cursor, codes):
+    if not isinstance(codes, list) or len(codes) > 20:
+        raise ApiError('Suppliers phải là danh sách tối đa 20 mã nhà cung cấp', 400)
+    codes = [str(c).strip() for c in codes]
+    if len(set(codes)) != len(codes):
+        raise ApiError('Suppliers bị lặp', 400)
+    ids = []
+    for code in codes:
+        cursor.execute("SELECT id FROM supplier WHERE code=%s AND status='Active' AND deleted_at IS NULL", (code,))
+        row = cursor.fetchone()
+        if not row:
+            raise ApiError(f'Nhà cung cấp {code} không tồn tại hoặc đã ngừng hoạt động', 400)
+        ids.append(row['id'])
+    return ids
+
+
+def rfq_body(allowed):
+    clean, err_msg = extract_whitelisted_fields(request.get_json(silent=True) or {}, allowed)
+    if err_msg:
+        raise ApiError(err_msg, 400)
+    return clean
+
+
+def admin_transaction(work):
+    err = admin_required()
+    if err: return err
+    return run_transaction(work)
+
+
+@app.route('/api/rfqs', methods=['GET'])
+@limiter.limit("30 per minute")
+def get_rfqs():
+    def work(cursor):
+        cursor.execute("""
+            SELECT r.code AS RFQID, r.title AS Title, r.status, r.deadline,
+                   (SELECT COUNT(*) FROM rfq_item i WHERE i.rfq_id = r.id) AS ItemCount,
+                   (SELECT COUNT(*) FROM rfq_invite v WHERE v.rfq_id = r.id) AS InvitedCount,
+                   (SELECT COUNT(DISTINCT q.supplier_id) FROM quote q WHERE q.rfq_id = r.id) AS QuoteCount,
+                   (SELECT po.code FROM rfq_award a JOIN purchase_order po ON po.id = a.po_id
+                     WHERE a.rfq_id = r.id) AS POID
+            FROM rfq r ORDER BY r.created_at DESC, r.id DESC
+        """)
+        rows = cursor.fetchall()
+        for row in rows:
+            row['Status'] = rfq_status(row)
+            row['Deadline'] = utc_iso(row.pop('deadline'))
+            del row['status']
+        return jsonify(json_safe(rows))
+    return admin_transaction(work)
+
+
+@app.route('/api/rfqs', methods=['POST'])
+@limiter.limit("10 per minute")
+def add_rfq():
+    def work(cursor):
+        data = rfq_body({'Title', 'PRID', 'WarehouseID', 'Deadline', 'Note', 'Items', 'Suppliers'})
+        title = str(data.get('Title') or '').strip()[:150]
+        if not title:
+            raise ApiError('Cần Title (tên yêu cầu báo giá)', 400)
+        deadline = parse_deadline(data.get('Deadline'))
+        warehouse_pk = None
+        if data.get('WarehouseID'):
+            warehouse_pk = id_of(cursor, 'warehouse', str(data['WarehouseID']).strip())
+            if not warehouse_pk:
+                raise ApiError('Kho không tồn tại', 400)
+        pr_pk, lines = None, []       # (product_id, số lượng, ngày cần)
+        prid = str(data.get('PRID') or '').strip()
+        if prid:
+            if data.get('Items'):
+                raise ApiError('Lấy từ PR thì không nhập Items: dòng hàng theo PR', 400)
+            cursor.execute("SELECT id, status, warehouse_id FROM purchase_requisition WHERE code=%s FOR UPDATE", (prid,))
+            pr = cursor.fetchone()
+            if not pr:
+                raise ApiError('Không tìm thấy yêu cầu mua hàng', 404)
+            if pr['status'] != 'Approved':
+                raise ApiError('Chỉ lập RFQ từ yêu cầu mua đã duyệt', 409)
+            cursor.execute("SELECT 1 FROM rfq WHERE pr_id=%s AND status IN ('Draft','Published','Closed') LIMIT 1",
+                           (pr['id'],))
+            if cursor.fetchone():
+                raise ApiError('Yêu cầu mua này đã có RFQ đang chạy', 409)
+            pr_pk = pr['id']
+            warehouse_pk = warehouse_pk or pr['warehouse_id']
+            cursor.execute("SELECT product_id, quantity FROM purchase_requisition_item WHERE pr_id=%s ORDER BY line_no",
+                           (pr_pk,))
+            lines = [(r['product_id'], r['quantity'], None) for r in cursor.fetchall()]
+            if not lines:
+                raise ApiError('Yêu cầu mua không có dòng hàng', 409)
+        else:
+            raw = data.get('Items')
+            needed = {}
+            for sku, quantity in parse_line_items(raw, what='yêu cầu báo giá'):
+                cursor.execute("SELECT id FROM product WHERE sku=%s AND deleted_at IS NULL", (sku,))
+                product = cursor.fetchone()
+                if not product:
+                    raise ApiError(f'Sản phẩm {sku} không tồn tại', 400)
+                needed[sku] = None
+                lines.append((product['id'], quantity, sku))
+            try:
+                for entry in raw:
+                    sku = str(entry.get('ProductID') or '').strip()
+                    needed[sku] = optional_date(entry.get('NeededDate'), 'NeededDate', date.today().isoformat())
+            except ValueError as e:
+                raise ApiError(str(e), 400)
+            lines = [(product_id, quantity, needed[sku]) for product_id, quantity, sku in lines]
+        supplier_ids = usable_supplier_ids(cursor, data.get('Suppliers') or [])
+        code = next_code(cursor, 'RFQ', 'RFQ')
+        cursor.execute("""
+            INSERT INTO rfq (code, title, pr_id, warehouse_id, deadline, note, created_by_user_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (code, title, pr_pk, warehouse_pk, deadline, str(data.get('Note') or '').strip()[:255] or None,
+              user_id_by_username(cursor, current_identity())))
+        rfq_pk = cursor.lastrowid
+        for line_no, (product_id, quantity, needed_date) in enumerate(lines, start=1):
+            cursor.execute("INSERT INTO rfq_item (rfq_id, line_no, product_id, quantity, needed_date) "
+                           "VALUES (%s, %s, %s, %s, %s)", (rfq_pk, line_no, product_id, quantity, needed_date))
+        for supplier_pk in supplier_ids:
+            cursor.execute("INSERT INTO rfq_invite (rfq_id, supplier_id) VALUES (%s, %s)", (rfq_pk, supplier_pk))
+        audit(cursor, 'RFQ_CREATED', entity_type='rfq', entity_id=code)
+        return jsonify({'message': 'Đã tạo yêu cầu báo giá (chưa phát hành)', 'RFQID': code}), 201
+    return admin_transaction(work)
+
+
+@app.route('/api/rfqs/<rfqid>', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_rfq(rfqid):
+    return admin_transaction(lambda cursor: jsonify(json_safe(rfq_admin_view(cursor, find_rfq(cursor, rfqid)))))
+
+
+@app.route('/api/rfqs/<rfqid>/publish', methods=['POST'])
+@limiter.limit("20 per minute")
+def publish_rfq(rfqid):
+    def work(cursor):
+        rfq = find_rfq(cursor, rfqid, lock=True)
+        if rfq['status'] != 'Draft':
+            raise ApiError('Chỉ phát hành được RFQ nháp', 409)
+        if rfq['deadline'] <= utc_now():
+            raise ApiError('Hạn nộp đã qua; hủy và tạo RFQ mới', 409)
+        cursor.execute("SELECT s.status, s.deleted_at FROM rfq_invite v JOIN supplier s ON s.id = v.supplier_id "
+                       "WHERE v.rfq_id=%s", (rfq['id'],))
+        invited = cursor.fetchall()
+        if not invited or any(s['status'] != 'Active' or s['deleted_at'] for s in invited):
+            raise ApiError('Cần mời ít nhất một nhà cung cấp và mọi nhà cung cấp phải đang hoạt động', 409)
+        cursor.execute("UPDATE rfq SET status='Published', published_at=%s WHERE id=%s", (utc_now(), rfq['id']))
+        audit(cursor, 'RFQ_PUBLISHED', entity_type='rfq', entity_id=rfqid)
+        return jsonify({'message': 'Đã phát hành yêu cầu báo giá', 'RFQID': rfqid})
+    return admin_transaction(work)
+
+
+@app.route('/api/rfqs/<rfqid>/close', methods=['POST'])
+@limiter.limit("20 per minute")
+def close_rfq(rfqid):
+    def work(cursor):
+        reason = required_reason(rfq_body({'Reason'}))
+        rfq = find_rfq(cursor, rfqid, lock=True)
+        if rfq_status(rfq) != 'Published':
+            raise ApiError('Chỉ đóng sớm được RFQ đang nhận báo giá', 409)
+        cursor.execute("UPDATE rfq SET status='Closed', closed_at=%s, close_reason=%s WHERE id=%s",
+                       (utc_now(), reason, rfq['id']))
+        audit(cursor, 'RFQ_CLOSED_EARLY', entity_type='rfq', entity_id=rfqid, detail=reason)
+        return jsonify({'message': 'Đã đóng nhận báo giá', 'RFQID': rfqid})
+    return admin_transaction(work)
+
+
+@app.route('/api/rfqs/<rfqid>/cancel', methods=['POST'])
+@limiter.limit("20 per minute")
+def cancel_rfq(rfqid):
+    def work(cursor):
+        reason = required_reason(rfq_body({'Reason'}))
+        rfq = find_rfq(cursor, rfqid, lock=True)
+        if rfq['status'] in ('Awarded', 'Cancelled'):
+            raise ApiError(f'Không hủy được RFQ ở trạng thái {rfq["status"]}', 409)
+        cursor.execute("UPDATE rfq SET status='Cancelled', close_reason=%s WHERE id=%s", (reason, rfq['id']))
+        audit(cursor, 'RFQ_CANCELLED', entity_type='rfq', entity_id=rfqid, detail=reason)
+        return jsonify({'message': 'Đã hủy yêu cầu báo giá', 'RFQID': rfqid})
+    return admin_transaction(work)
+
+
+@app.route('/api/rfqs/<rfqid>/award', methods=['POST'])
+@limiter.limit("20 per minute")
+def award_rfq(rfqid):
+    def work(cursor):
+        data = rfq_body({'QuoteID', 'Reason'})
+        reason = required_reason(data)
+        try:
+            quote_id = parse_int(data.get('QuoteID'))
+        except (TypeError, ValueError):
+            raise ApiError('QuoteID không hợp lệ', 400)
+        rfq = find_rfq(cursor, rfqid, lock=True)
+        award = rfq_award_of(cursor, rfq['id'])
+        if award:
+            if award['quote_id'] != quote_id:
+                raise ApiError(f'RFQ đã trao thầu cho báo giá khác (đơn {award["po_code"]})', 409)
+            return jsonify({'message': 'RFQ đã được trao thầu trước đó', 'POID': award['po_code']}), 200
+        if rfq_status(rfq) != 'Closed':
+            raise ApiError('Chỉ trao thầu khi RFQ đã đóng nhận báo giá', 409)
+        user_id = user_id_by_username(cursor, current_identity())
+        denied = self_approval_response(rfq['created_by_user_id'], user_id)
+        if denied:
+            return denied
+        quotes = rfq_quotes(cursor, rfq['id'])
+        quote = next((q for q in quotes if q['id'] == quote_id), None)
+        if not quote:
+            raise ApiError('Không tìm thấy báo giá của RFQ này', 404)
+        if quote not in latest_quotes(quotes):
+            raise ApiError('Nhà cung cấp đã nộp bản mới hơn; chỉ chọn được bản mới nhất', 409)
+        issues = quote_issues(quote)
+        if issues:
+            raise ApiError('Báo giá không chọn được: ' + '; '.join(issues), 409)
+        if rfq['pr_id']:
+            cursor.execute("SELECT status FROM purchase_requisition WHERE id=%s FOR UPDATE", (rfq['pr_id'],))
+            state = cursor.fetchone()['status']
+            cursor.execute("SELECT 1 FROM purchase_order WHERE pr_id=%s AND status <> 'Cancelled' LIMIT 1",
+                           (rfq['pr_id'],))
+            if state != 'Approved' or cursor.fetchone():
+                raise ApiError('Yêu cầu mua nguồn không còn chờ đặt hàng (đã có đơn mua hoặc đổi trạng thái)', 409)
+        prices = {l['line_no']: l for l in quote['lines']}
+        lines = [{'product_id': i['product_id'], 'sku': i['sku'], 'Quantity': i['quantity'],
+                  'UnitPrice': prices[i['line_no']]['unit_price'], 'vat': prices[i['line_no']]['vat_rate']}
+                 for i in rfq_items(cursor, rfq['id'])]
+        poid, po_pk = insert_purchase_order(
+            cursor, lines, supplier_pk=quote['supplier_id'], pr_pk=rfq['pr_id'], warehouse_pk=rfq['warehouse_id'],
+            order_date=date.today().isoformat(), expected_date=quote['delivery_date'], shipping_fee=0,
+            note=f'Trao thầu {rfqid}')
+        if rfq['pr_id']:
+            cursor.execute("UPDATE purchase_requisition SET status='Converted' WHERE id=%s", (rfq['pr_id'],))
+        cursor.execute("INSERT INTO rfq_award (rfq_id, quote_id, po_id, reason, awarded_by_user_id) "
+                       "VALUES (%s, %s, %s, %s, %s)", (rfq['id'], quote_id, po_pk, reason, user_id))
+        cursor.execute("UPDATE rfq SET status='Awarded' WHERE id=%s", (rfq['id'],))
+        audit(cursor, 'RFQ_AWARDED', entity_type='rfq', entity_id=rfqid,
+              detail=f'Quote={quote_id} PO={poid} Reason={reason}'[:255])
+        return jsonify({'message': f'Đã trao thầu và tạo đơn mua {poid}', 'POID': poid}), 201
+    return admin_transaction(work)
+
+
+# ── Cổng nhà cung cấp: báo giá ─────────────────────────────────────────────
+def supplier_rfq(cursor, code, supplier_pk, lock=False):
+    """RFQ đã phát hành và có mời nhà cung cấp này; còn lại trả 404 như không tồn tại."""
+    rfq = find_rfq(cursor, code, lock=lock)
+    cursor.execute("SELECT 1 FROM rfq_invite WHERE rfq_id=%s AND supplier_id=%s", (rfq['id'], supplier_pk))
+    if not cursor.fetchone() or not rfq['published_at']:
+        raise ApiError('Không tìm thấy yêu cầu báo giá', 404)
+    return rfq
+
+
+def supplier_rfq_view(cursor, rfq, supplier_pk):
+    status, poid = rfq_status(rfq), None
+    if status == 'Published':
+        status = 'Open'
+    elif status == 'Awarded':
+        award = rfq_award_of(cursor, rfq['id'])
+        won = award['supplier_pk'] == supplier_pk
+        status = 'Won' if won else 'Lost'
+        if won and (award['sent_at'] or award['po_status'] in ('Partially_Received', 'Received')):
+            poid = award['po_code']
+    return {'RFQID': rfq['code'], 'Title': rfq['title'], 'Deadline': utc_iso(rfq['deadline']), 'Status': status,
+            'POID': poid, 'Items': [rfq_item_view(i) for i in rfq_items(cursor, rfq['id'])],
+            'Quotes': [quote_view(q) for q in rfq_quotes(cursor, rfq['id'], supplier_pk)]}
+
+
+@app.route('/api/supplier/rfqs', methods=['GET'])
+@limiter.limit("30 per minute")
+def supplier_list_rfqs():
+    def work(cursor):
+        supplier_pk = supplier_pk_of_session(cursor)
+        cursor.execute("SELECT r.code FROM rfq r JOIN rfq_invite v ON v.rfq_id = r.id "
+                       "WHERE v.supplier_id=%s AND r.published_at IS NOT NULL ORDER BY r.deadline DESC, r.id DESC",
+                       (supplier_pk,))
+        codes = [r['code'] for r in cursor.fetchall()]
+        return jsonify(json_safe([supplier_rfq_view(cursor, find_rfq(cursor, c), supplier_pk) for c in codes]))
+    return run_transaction(work)
+
+
+@app.route('/api/supplier/rfqs/<rfqid>', methods=['GET'])
+@limiter.limit("60 per minute")
+def supplier_get_rfq(rfqid):
+    def work(cursor):
+        supplier_pk = supplier_pk_of_session(cursor)
+        rfq = supplier_rfq(cursor, rfqid, supplier_pk)
+        return jsonify(json_safe(supplier_rfq_view(cursor, rfq, supplier_pk)))
+    return run_transaction(work)
+
+
+def parse_quote_lines(raw, items):
+    """[{LineNo, UnitPrice, VatRate?, MinQuantity?}] phủ đủ mọi dòng -> {rfq_item_id: (giá, VAT, số tối thiểu)}."""
+    if not isinstance(raw, list) or not all(isinstance(e, dict) for e in raw):
+        raise ApiError('Items không hợp lệ', 400)
+    by_line = {i['line_no']: i for i in items}
+    parsed = {}
+    for entry in raw:
+        try:
+            item = by_line[parse_int(entry.get('LineNo'))]
+            price = to_money(entry.get('UnitPrice'), 'UnitPrice')
+            rate = item['rate'] if entry.get('VatRate') in (None, '') else to_money(entry['VatRate'], 'VatRate')
+            minimum = 0 if entry.get('MinQuantity') in (None, '') else parse_int(entry['MinQuantity'])
+        except (KeyError, TypeError, ValueError):
+            raise ApiError('Dòng báo giá không hợp lệ (LineNo, UnitPrice, VatRate, MinQuantity)', 400)
+        if price <= 0 or not 0 <= rate <= 100 or not 0 <= minimum <= 1_000_000_000 or item['id'] in parsed:
+            raise ApiError(f"Dòng {item['line_no']}: giá phải > 0, VAT 0-100, số tối thiểu >= 0, không lặp", 400)
+        parsed[item['id']] = (price, Decimal(rate).quantize(Decimal('0.01')), minimum)
+    if len(parsed) != len(items):
+        raise ApiError('Cần báo giá đủ mọi dòng', 400)
+    return parsed
+
+
+@app.route('/api/supplier/rfqs/<rfqid>/quotes', methods=['POST'])
+@limiter.limit("20 per minute")
+def supplier_submit_quote(rfqid):
+    def work(cursor):
+        data = rfq_body({'DeliveryDate', 'LeadTimeDays', 'Note', 'Items'})
+        supplier_pk = supplier_pk_of_session(cursor)
+        rfq = supplier_rfq(cursor, rfqid, supplier_pk, lock=True)
+        if rfq_status(rfq) != 'Published':
+            raise ApiError('RFQ không còn nhận báo giá', 409)
+        try:
+            delivery = optional_date(data.get('DeliveryDate'), 'DeliveryDate', date.today().isoformat())
+            lead = None if data.get('LeadTimeDays') in (None, '') else parse_int(data['LeadTimeDays'])
+        except (TypeError, ValueError) as e:
+            raise ApiError(str(e), 400)
+        if not delivery or (lead is not None and not 0 <= lead <= 3650):
+            raise ApiError('Cần DeliveryDate; LeadTimeDays (nếu có) từ 0 đến 3650', 400)
+        note = str(data.get('Note') or '').strip()[:255] or None
+        items = rfq_items(cursor, rfq['id'])
+        lines = parse_quote_lines(data.get('Items'), items)
+        history = rfq_quotes(cursor, rfq['id'], supplier_pk)
+        last = history[-1] if history else None
+        if last:        # bấm gửi lại y hệt thì không sinh phiên bản mới
+            line_nos = {i['id']: i['line_no'] for i in items}
+            old = {l['line_no']: (l['unit_price'], l['vat_rate'], l['min_quantity']) for l in last['lines']}
+            same = (last['delivery_date'].isoformat() == delivery and last['lead_time_days'] == lead
+                    and last['note'] == note and old == {line_nos[k]: v for k, v in lines.items()})
+            if same:
+                return jsonify({'message': 'Báo giá này đã được ghi nhận', 'QuoteID': last['id'],
+                                'Version': last['version']}), 200
+        version = last['version'] + 1 if last else 1
+        cursor.execute("""
+            INSERT INTO quote (rfq_id, supplier_id, version, delivery_date, lead_time_days, note,
+                               submitted_by_user_id, submitted_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (rfq['id'], supplier_pk, version, delivery, lead, note,
+              user_id_by_username(cursor, current_identity()), utc_now()))
+        quote_id = cursor.lastrowid
+        for rfq_item_id, (price, rate, minimum) in lines.items():
+            cursor.execute("INSERT INTO quote_item (quote_id, rfq_item_id, unit_price, vat_rate, min_quantity) "
+                           "VALUES (%s, %s, %s, %s, %s)", (quote_id, rfq_item_id, price, rate, minimum))
+        audit(cursor, 'QUOTE_SUBMITTED', entity_type='rfq', entity_id=rfqid, detail=f'Version={version}')
+        return jsonify({'message': f'Đã gửi báo giá (phiên bản {version})', 'QuoteID': quote_id,
+                        'Version': version}), 201
     return run_transaction(work)
 
 

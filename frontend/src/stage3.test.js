@@ -29,7 +29,7 @@ const PO = {
 test("nhà cung cấp chỉ có menu đơn mua", () => {
   expect(isKnownRole("supplier")).toBe(true);
   expect(homePageFor("supplier")).toBe("supplierOrders");
-  expect(navForRole("supplier").map(n => n.id)).toEqual(["supplierOrders"]);
+  expect(navForRole("supplier").map(n => n.id)).toEqual(["supplierOrders", "supplierRfqs"]);
 });
 
 test("nhà cung cấp đề xuất ngày: gửi đúng nội dung và không gọi API nội bộ", async () => {

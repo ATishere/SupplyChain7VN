@@ -16,6 +16,8 @@ SUPPLIER_MAY = {
     ("GET", "/api/supplier/purchase-orders/X1"),
     ("POST", "/api/supplier/purchase-orders/X1/respond"),
     ("POST", "/api/supplier/purchase-orders/X1/propose-date"),
+    ("GET", "/api/supplier/rfqs"), ("GET", "/api/supplier/rfqs/X1"),
+    ("POST", "/api/supplier/rfqs/X1/quotes"),
 }
 
 
@@ -85,7 +87,7 @@ def test_locked_account_old_token_is_rejected_on_every_route(client, fdb, make_t
 
 ADMIN_ONLY = ["/api/suppliers", "/api/warehouses", "/api/customers", "/api/purchase-orders",
               "/api/purchase-requisitions", "/api/inventory/transactions", "/api/audit-logs",
-              "/api/admin/users", "/api/atp?product_id=P1", "/api/stocktake-sessions"]
+              "/api/admin/users", "/api/atp?product_id=P1", "/api/stocktake-sessions", "/api/rfqs", "/api/rfqs/X1"]
 
 
 @pytest.mark.parametrize("role", ["org_manager", "org_staff", "customer"])

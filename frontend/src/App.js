@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Accounts } from "./pages/admin/Accounts";
 import { SupplierOrders } from "./pages/supplier/SupplierOrders";
+import { SupplierRfqs } from "./pages/supplier/SupplierRfqs";
+import { Rfqs } from "./pages/admin/Rfqs";
 import { SupplierResponsesModal, CONFIRMATION } from "./components/purchasing/SupplierResponses";
 import { ChangePasswordModal } from "./components/account/ChangePasswordModal";
 import { useTableView, SortableHeader, TablePager } from "./utils/tableView";
@@ -2698,7 +2700,7 @@ const PAGES = {
   cpr:CustomerRequests, organizations:Organizations, users:Accounts,
   orgDashboard:OrgDashboard, orgProfile:OrgProfile, orgCatalog:OrgCatalog,
   orgRequests:OrgRequests, orgMembers:OrgMembers,
-  supplierOrders:SupplierOrders,
+  supplierOrders:SupplierOrders, supplierRfqs:SupplierRfqs, rfqs:Rfqs,
 };
 
 export default function App() {

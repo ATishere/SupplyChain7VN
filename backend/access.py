@@ -39,6 +39,7 @@ _ADMIN_ONLY = (
     'update_stocktake_items', 'complete_stocktake_session',
     'get_dashboard_summary',
     'get_po_supplier_responses', 'decide_po_date_proposal',
+    'get_rfqs', 'add_rfq', 'get_rfq', 'publish_rfq', 'close_rfq', 'cancel_rfq', 'award_rfq',
 )
 
 _SIGNED_IN = ('auth_me', 'auth_logout', 'auth_change_password')
@@ -46,6 +47,7 @@ _SIGNED_IN = ('auth_me', 'auth_logout', 'auth_change_password')
 _SUPPLIER_ONLY = (
     'supplier_me', 'supplier_list_purchase_orders', 'supplier_get_purchase_order',
     'supplier_respond_purchase_order', 'supplier_propose_date',
+    'supplier_list_rfqs', 'supplier_get_rfq', 'supplier_submit_quote',
 )
 
 _FOR_EVERYONE = (

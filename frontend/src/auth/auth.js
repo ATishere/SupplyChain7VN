@@ -92,6 +92,7 @@ export const NAV = [
   { id:"organizations", icon:"🏢", label:"Tổ chức", group:"Danh mục" },
   { id:"procurement", icon:"🧾", label:"Mua hàng (PR/PO)", group:"Mua hàng" },
   { id:"purchaseOrders", icon:"📥", label:"Nhập hàng", group:"Mua hàng" },
+  { id:"rfqs",      icon:"📨", label:"Báo giá (RFQ)", group:"Mua hàng" },
   { id:"cpr",       icon:"📝", label:"Yêu cầu KH (CPR)", group:"Bán hàng" },
   { id:"orders",    icon:"🛒", label:"Đơn hàng", group:"Bán hàng" },
   { id:"returns",   icon:"↩",  label:"Trả hàng", group:"Bán hàng" },
@@ -112,7 +113,10 @@ export const NAV_ORG = [
 
 export const NAV_ORG_MANAGER = { id:"orgMembers", icon:"👥", label:"Quản lý thành viên" };
 
-export const NAV_SUPPLIER = [{ id:"supplierOrders", icon:"📥", label:"Đơn mua hàng" }];
+export const NAV_SUPPLIER = [
+  { id:"supplierOrders", icon:"📥", label:"Đơn mua hàng" },
+  { id:"supplierRfqs",   icon:"📨", label:"Yêu cầu báo giá" },
+];
 
 export const navForRole = (role) => {
   if (isSupplierRole(role)) return NAV_SUPPLIER;

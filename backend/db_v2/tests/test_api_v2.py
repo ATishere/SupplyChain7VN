@@ -12,7 +12,7 @@ import secrets
 import sys
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -1290,3 +1290,236 @@ def test_supplier_migrations_can_run_again(env):
         conn.close()
     with pytest.raises(Exception):
         sql(env, "UPDATE app_user SET supplier_id=NULL WHERE role_code='supplier'")
+
+
+# ── Phase 3.2: RFQ và báo giá ──────────────────────────────────────────────
+RFQ_LEAKS = ("supplierid", "suppliername", "invite", "listprice", "createdby", "prid", "reason", "stock", "awardedby")
+
+
+def execute(env, query, params=()):
+    conn = env["get_connection"]()
+    cur = conn.cursor()
+    cur.execute(query, params)
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+def later(hours=48):
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def expire(env, rfq):
+    execute(env, "UPDATE rfq SET deadline = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE code=%s", (rfq,))
+
+
+def _rfq(env, suppliers=("S-R1", "S-R2"), publish=True, **extra):
+    body = {"Title": "Linh kiện quý 1", "Deadline": later(), "Suppliers": list(suppliers), "Note": "noi bo khong lo",
+            "Items": [{"ProductID": "P-T1", "Quantity": 10}, {"ProductID": "P-T2", "Quantity": 4}], **extra}
+    rfq = adm(env, "post", "/api/rfqs", json=body)["RFQID"]
+    if publish:
+        adm(env, "post", f"/api/rfqs/{rfq}/publish", json={})
+    return rfq
+
+
+def _offer(price=1000, **extra):
+    return {"DeliveryDate": day(15), "LeadTimeDays": 12, "Note": "giá tốt",
+            "Items": [{"LineNo": 1, "UnitPrice": price, "VatRate": 10},
+                      {"LineNo": 2, "UnitPrice": price * 2, "VatRate": 8, "MinQuantity": 4}], **extra}
+
+
+def _bid(env, who, rfq, body=None, ok=201):
+    r = call(env, who, "post", f"/api/supplier/rfqs/{rfq}/quotes", json=body or _offer())
+    assert r.status_code == ok, (r.status_code, r.get_json())
+    return r.get_json()
+
+
+def _award(env, rfq, quote_id, who="boss", reason="giá tốt nhất"):
+    return call(env, who, "post", f"/api/rfqs/{rfq}/award", json={"QuoteID": quote_id, "Reason": reason})
+
+
+def _po_count(env):
+    return sql(env, "SELECT COUNT(*) n FROM purchase_order")[0]["n"]
+
+
+def test_rfq_setup(env):
+    for n in (1, 2, 3):
+        adm(env, "post", "/api/suppliers", json={"SupplierID": f"S-R{n}", "SupplierName": f"NCC RFQ {n}",
+                                                "ContactNumber": f"093{n}", "Location": "HN",
+                                                "Email": f"rfq{n}@example.test"})
+        assert _new_user(env, f"rfq.{n}", "supplier", SupplierID=f"S-R{n}").status_code == 201
+        _as(env, f"rfq{n}", f"rfq.{n}")
+
+
+def test_rfq_create_and_publish_rules(env):
+    post = lambda **body: call(env, "admin", "post", "/api/rfqs", json={
+        "Title": "x", "Deadline": later(), "Suppliers": ["S-R1"], "Items": [{"ProductID": "P-T1", "Quantity": 1}], **body})
+    assert post(Title="").status_code == 400
+    assert post(Deadline=later(-1)).status_code == 400
+    assert post(Deadline="mai").status_code == 400
+    assert post(Items=[]).status_code == 400
+    assert post(Items=[{"ProductID": "KHONG-CO", "Quantity": 1}]).status_code == 400
+    assert post(Suppliers=["KHONG-CO"]).status_code == 400
+    assert post(Suppliers=["S-P2"]).status_code == 400                         # đã xóa ở 3.1
+    assert post(Suppliers=["S-R1", "S-R1"]).status_code == 400
+    draft = _rfq(env, suppliers=(), publish=False)
+    assert call(env, "admin", "post", f"/api/rfqs/{draft}/publish", json={}).status_code == 409   # chưa mời ai
+    assert call(env, "rfq1", "get", f"/api/supplier/rfqs/{draft}").status_code == 404
+    hidden = _rfq(env, publish=False)
+    assert call(env, "rfq1", "get", f"/api/supplier/rfqs/{hidden}").status_code == 404           # chưa phát hành
+    assert call(env, "rfq1", "post", f"/api/supplier/rfqs/{hidden}/quotes", json=_offer()).status_code == 404
+    assert call(env, "org", "get", "/api/rfqs").status_code == 403
+    assert call(env, "rfq1", "get", "/api/rfqs").status_code == 403
+
+
+def test_rfq_suppliers_see_only_their_own(env):
+    rfq = _rfq(env)
+    env["state"]["rfq"] = rfq
+    assert rfq in [r["RFQID"] for r in call(env, "rfq1", "get", "/api/supplier/rfqs").get_json()]
+    assert rfq not in [r["RFQID"] for r in call(env, "rfq3", "get", "/api/supplier/rfqs").get_json()]
+    assert call(env, "rfq3", "get", f"/api/supplier/rfqs/{rfq}").status_code == 404
+    assert call(env, "rfq3", "post", f"/api/supplier/rfqs/{rfq}/quotes", json=_offer()).status_code == 404
+    _bid(env, "rfq1", rfq, _offer(price=1111))
+    other = call(env, "rfq2", "get", f"/api/supplier/rfqs/{rfq}").get_json()
+    assert other["Status"] == "Open" and other["Quotes"] == [] and "1111" not in str(other)
+    assert [i["Quantity"] for i in other["Items"]] == [10, 4]
+    assert "noi bo khong lo" not in str(other)
+    assert [k for k in _keys(other) if any(w in k.lower() for w in RFQ_LEAKS)] == []
+
+
+def test_rfq_quotes_are_versioned_and_hidden_until_close(env):
+    rfq = env["state"]["rfq"]
+    bad = lambda **body: call(env, "rfq2", "post", f"/api/supplier/rfqs/{rfq}/quotes", json=_offer(**body)).status_code
+    assert bad(DeliveryDate=day(-1)) == 400
+    assert bad(Items=[{"LineNo": 1, "UnitPrice": 5}]) == 400                  # thiếu dòng
+    assert bad(Items=[{"LineNo": 1, "UnitPrice": 0}, {"LineNo": 2, "UnitPrice": 5}]) == 400
+    assert bad(Items=[{"LineNo": 1, "UnitPrice": 5}, {"LineNo": 9, "UnitPrice": 5}]) == 400
+    assert bad(Items=[{"LineNo": 1, "UnitPrice": 5, "VatRate": 101}, {"LineNo": 2, "UnitPrice": 5}]) == 400
+    assert bad(LeadTimeDays=-1) == 400
+    first = _bid(env, "rfq2", rfq, _offer(price=900))
+    assert first["Version"] == 1
+    again = _bid(env, "rfq2", rfq, _offer(price=900), ok=200)                 # bấm lại y hệt
+    assert again["QuoteID"] == first["QuoteID"] and again["Version"] == 1
+    second = _bid(env, "rfq2", rfq, _offer(price=800))
+    assert second["Version"] == 2
+    own = call(env, "rfq2", "get", f"/api/supplier/rfqs/{rfq}").get_json()["Quotes"]
+    assert [(q["Version"], q["Items"][0]["UnitPrice"]) for q in own] == [(1, 900.0), (2, 800.0)]   # bản cũ giữ nguyên
+    seen = adm(env, "get", f"/api/rfqs/{rfq}")
+    assert seen["PricesVisible"] is False and seen["Status"] == "Published"
+    assert {(q["SupplierID"], q["Version"]) for q in seen["Quotes"]} == {("S-R1", 1), ("S-R2", 2)}
+    assert all(set(q) == {"SupplierID", "SupplierName", "Version", "SubmittedAt"} for q in seen["Quotes"])
+    assert "800" not in str(seen["Quotes"]) and "1111" not in str(seen["Quotes"])
+    env["state"].update(old_quote=first["QuoteID"], quote=second["QuoteID"])
+    assert _award(env, rfq, second["QuoteID"]).status_code == 409             # chưa đóng
+
+
+def test_rfq_deadline_stops_quotes_and_opens_prices(env):
+    rfq = env["state"]["rfq"]
+    expire(env, rfq)
+    assert call(env, "rfq1", "post", f"/api/supplier/rfqs/{rfq}/quotes", json=_offer(price=1)).status_code == 409
+    seen = adm(env, "get", f"/api/rfqs/{rfq}")
+    assert seen["Status"] == "Closed" and seen["PricesVisible"] is True
+    assert [q["SupplierID"] for q in seen["Quotes"]] == ["S-R2", "S-R1"]      # rẻ trước
+    cheapest = seen["Quotes"][0]
+    assert cheapest["TotalAmount"] == 800 * 10 + 1600 * 4 and cheapest["TaxAmount"] == 800 + 512
+    assert cheapest["Issues"] == []
+    assert call(env, "rfq1", "get", f"/api/supplier/rfqs/{rfq}").get_json()["Status"] == "Closed"
+
+
+def test_rfq_award_creates_exactly_one_order(env):
+    rfq, quote = env["state"]["rfq"], env["state"]["quote"]
+    before = _po_count(env)
+    assert _award(env, rfq, quote, who="admin").status_code == 403            # người tạo không tự trao
+    assert _award(env, rfq, quote, reason=" ").status_code == 400
+    assert _award(env, rfq, env["state"]["old_quote"]).status_code == 409     # bản đã bị thay
+    assert _award(env, rfq, 999999).status_code == 404
+    assert _po_count(env) == before
+    r = _award(env, rfq, quote)
+    assert r.status_code == 201, r.get_json()
+    poid = r.get_json()["POID"]
+    again = _award(env, rfq, quote)
+    assert again.status_code == 200 and again.get_json()["POID"] == poid
+    other = sql(env, "SELECT q.id FROM quote q JOIN supplier s ON s.id=q.supplier_id JOIN rfq r ON r.id=q.rfq_id "
+                     "WHERE r.code=%s AND s.code='S-R1'", (rfq,))[0]["id"]
+    assert _award(env, rfq, other).status_code == 409
+    assert _po_count(env) == before + 1
+    po = next(p for p in adm(env, "get", "/api/purchase-orders") if p["POID"] == poid)
+    assert po["SupplierID"] == "S-R2" and po["Status"] == "Ordered"
+    lines = sql(env, "SELECT i.quantity, i.unit_price, i.vat_rate, po.expected_date FROM purchase_order_item i "
+                     "JOIN purchase_order po ON po.id=i.po_id WHERE po.code=%s ORDER BY i.line_no", (poid,))
+    assert [(l["quantity"], float(l["unit_price"]), float(l["vat_rate"])) for l in lines] == [(10, 800, 10), (4, 1600, 8)]
+    assert lines[0]["expected_date"].isoformat() == day(15)
+    seen = adm(env, "get", f"/api/rfqs/{rfq}")
+    assert seen["Status"] == "Awarded" and seen["Award"]["POID"] == poid and seen["Award"]["SupplierID"] == "S-R2"
+    won = call(env, "rfq2", "get", f"/api/supplier/rfqs/{rfq}").get_json()
+    assert won["Status"] == "Won" and won["POID"] is None                     # PO chưa gửi
+    assert call(env, "rfq1", "get", f"/api/supplier/rfqs/{rfq}").get_json()["Status"] == "Lost"
+    adm(env, "patch", f"/api/purchase-orders/{poid}/status", json={"Status": "Sent"})
+    assert call(env, "rfq2", "get", f"/api/supplier/rfqs/{rfq}").get_json()["POID"] == poid
+    assert call(env, "admin", "post", f"/api/rfqs/{rfq}/cancel", json={"Reason": "x"}).status_code == 409
+
+
+def test_rfq_invalid_quote_cannot_win(env):
+    rfq = _rfq(env)
+    body = _offer()
+    body["Items"][1]["MinQuantity"] = 5                                        # cần 4, tối thiểu 5
+    too_many = _bid(env, "rfq1", rfq, body)["QuoteID"]
+    stale = _bid(env, "rfq2", rfq)["QuoteID"]
+    expire(env, rfq)
+    execute(env, "UPDATE quote SET delivery_date = CURRENT_DATE - INTERVAL 1 DAY WHERE id=%s", (stale,))
+    before = _po_count(env)
+    issues = {q["SupplierID"]: q["Issues"] for q in adm(env, "get", f"/api/rfqs/{rfq}")["Quotes"]}
+    assert issues["S-R1"] and issues["S-R2"]
+    assert _award(env, rfq, too_many).status_code == 409
+    assert _award(env, rfq, stale).status_code == 409
+    assert _po_count(env) == before
+
+
+def test_rfq_close_early_and_cancel(env):
+    rfq = _rfq(env)
+    post = lambda action, **body: call(env, "admin", "post", f"/api/rfqs/{rfq}/{action}", json=body)
+    assert post("close").status_code == 400                                    # thiếu lý do
+    assert post("close", Reason="đủ báo giá").status_code == 200
+    assert call(env, "rfq1", "post", f"/api/supplier/rfqs/{rfq}/quotes", json=_offer()).status_code == 409
+    assert adm(env, "get", f"/api/rfqs/{rfq}")["PricesVisible"] is True
+    assert post("cancel", Reason="đổi kế hoạch").status_code == 200
+    assert post("publish").status_code == 409
+    assert call(env, "rfq1", "get", f"/api/supplier/rfqs/{rfq}").get_json()["Status"] == "Cancelled"
+
+
+def test_rfq_from_requisition(env):
+    pr = adm(env, "post", "/api/purchase-requisitions", json={"Items": [{"ProductID": "P-T2", "Quantity": 7}],
+                                                             "Reason": "bổ sung"})["PRID"]
+    body = {"Title": "Theo PR", "Deadline": later(), "Suppliers": ["S-R1"], "PRID": pr}
+    assert call(env, "admin", "post", "/api/rfqs", json=body).status_code == 409             # PR chưa duyệt
+    assert call(env, "boss", "patch", f"/api/purchase-requisitions/{pr}/status",
+                json={"Status": "Approved"}).status_code == 200
+    rfq = adm(env, "post", "/api/rfqs", json=body)["RFQID"]
+    assert call(env, "admin", "post", "/api/rfqs", json=body).status_code == 409             # đã có RFQ đang chạy
+    adm(env, "post", f"/api/rfqs/{rfq}/publish", json={})
+    quote = _bid(env, "rfq1", rfq, {"DeliveryDate": day(9), "Items": [{"LineNo": 1, "UnitPrice": 500}]})["QuoteID"]
+    expire(env, rfq)
+    assert _award(env, rfq, quote).status_code == 201
+    pr_row = next(p for p in adm(env, "get", "/api/purchase-requisitions") if p["PRID"] == pr)
+    assert pr_row["Status"] == "Converted"
+
+
+@pytest.mark.parametrize("attempt", range(5))
+def test_rfq_concurrent_awards_make_one_order(env, attempt):
+    rfq = _rfq(env)
+    one, two = _bid(env, "rfq1", rfq)["QuoteID"], _bid(env, "rfq2", rfq, _offer(price=999))["QuoteID"]
+    expire(env, rfq)
+    before = _po_count(env)
+    job = lambda quote: ("boss", "post", f"/api/rfqs/{rfq}/award", {"QuoteID": quote, "Reason": "đua"})
+    results = _race(env, [job(one), job(two)])
+    assert sorted(code for code, _ in results) == [201, 409], results
+    results = _race(env, [job(one), job(one)]) if results[0][0] == 201 else _race(env, [job(two), job(two)])
+    assert [code for code, _ in results] == [200, 200], results
+    assert _po_count(env) == before + 1
+
+
+def test_rfq_concurrent_quotes_keep_distinct_versions(env):
+    rfq = _rfq(env)
+    job = lambda price: ("rfq1", "post", f"/api/supplier/rfqs/{rfq}/quotes", _offer(price=price))
+    results = _race(env, [job(100), job(200), job(300)])
+    assert sorted(body["Version"] for code, body in results if code == 201) == [1, 2, 3], results
