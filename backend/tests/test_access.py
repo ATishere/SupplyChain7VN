@@ -89,6 +89,9 @@ ADMIN_ONLY = ["/api/suppliers", "/api/warehouses", "/api/customers", "/api/purch
               "/api/purchase-requisitions", "/api/inventory/transactions", "/api/audit-logs",
               "/api/admin/users", "/api/atp?product_id=P1", "/api/stocktake-sessions", "/api/rfqs", "/api/rfqs/X1"]
 
+ADMIN_ONLY_WRITES = [("post", "/api/orders/X1/shipments"), ("patch", "/api/shipments/X1/status"),
+                     ("post", "/api/orders/X1/close-short")]
+
 
 @pytest.mark.parametrize("role", ["org_manager", "org_staff", "customer"])
 def test_existing_customer_side_roles_still_cannot_reach_internal_data(client, fdb, make_token, role):
@@ -141,3 +144,12 @@ def test_supplier_session_is_checked_on_every_request(client, fdb, make_token, r
     fdb.when(SESSION_SQL, [_supplier_row(**row)])
     token = make_token("ncc", "supplier", supplier_id="S1")
     assert client.get("/api/supplier/purchase-orders", headers=auth(token)).status_code == expected
+
+
+@pytest.mark.parametrize("role", ["org_manager", "org_staff", "customer", "supplier"])
+def test_only_admin_moves_goods(client, fdb, make_token, role):
+    supplier = role == "supplier"
+    fdb.when(SESSION_SQL, lambda: [_supplier_row() if supplier else account_row(role=role, org_id="C1", customer_id="C1")])
+    for method, path in ADMIN_ONLY_WRITES:
+        token = make_token("u", role, customer_id="C1", organization_id="C1", supplier_id="S1")
+        assert getattr(client, method)(path, headers=auth(token), json={}).status_code == 403, (role, path)

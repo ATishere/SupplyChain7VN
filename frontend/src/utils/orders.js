@@ -33,6 +33,9 @@ export const inventoryUpdatePayload = (form) =>
 
 // Thao tác admin theo trạng thái (backend: update_order_status, update_order, delete_order).
 export const orderActions = (order) => {
+  // Đã giao một phần thì không hủy được: đóng phần còn lại trong màn "Đợt giao".
+  const shipped = Number(order.ShippedQuantity) || 0;
+  if (shipped > 0 && shipped < Number(order.Quantity) && ["Accepted", "Processing"].includes(order.Status)) return ["complete"];
   switch (order.Status || "Pending") {
     case "Pending":
       // Backend chỉ sửa được đơn Pending một dòng hàng và chỉ xóa được đơn Pending.
@@ -60,4 +63,4 @@ export const invoiceTotals = (items) => {
 };
 
 export const returnableQty = (item) =>
-  Math.max(0, Number(item.Quantity) - (Number(item.ReturnedQuantity) || 0));
+  Math.max(0, Number(item.DeliveredQuantity ?? item.Quantity) - (Number(item.ReturnedQuantity) || 0));

@@ -8,6 +8,7 @@ import {
   TableHeader, ColdStartBanner, askConfirm, showToast,
 } from "../../components/ui";
 import { PromiseModal } from "../../components/orders/PromiseModal";
+import { ShipmentModal } from "../../components/orders/ShipmentModal";
 import { todayIso } from "../../utils/promise";
 import { ReturnModal } from "../../components/orders/ReturnModal";
 import { ChangePasswordModal } from "../../components/account/ChangePasswordModal";
@@ -40,6 +41,7 @@ export const CustomerPortal = ({ onBack }) => {
   const [returns, setReturns] = useState([]);
   const [loadingReturns, setLoadingReturns] = useState(false);
   const [returnTarget, setReturnTarget] = useState(null);
+  const [shipmentTarget, setShipmentTarget] = useState(null);
   const inFlightRef = useRef(new Set());
   const [changingPassword, setChangingPassword] = useState(false);
 
@@ -367,6 +369,9 @@ export const CustomerPortal = ({ onBack }) => {
                             {!["Rejected", "Cancelled"].includes(o.Status) && (
                               <button type="button" className="btn-teal" onClick={() => setPromiseTarget(o)} style={{ padding: "5px 12px", fontSize: 12, marginRight: 8 }}>Ngày giao</button>
                             )}
+                            {["Accepted", "Processing", "Completed"].includes(o.Status) && (
+                              <button type="button" className="btn-ghost" onClick={() => setShipmentTarget(o)} style={{ padding: "5px 12px", fontSize: 12, marginRight: 8 }}>Đợt giao</button>
+                            )}
                             {o.Status === "Pending" ? (
                               <button type="button" className="btn-danger" onClick={() => cancelOrder(o)} disabled={cancelling === o.OrderID} style={{ padding: "5px 12px", fontSize: 12 }}>
                                 {cancelling === o.OrderID ? "Đang hủy..." : "Hủy đơn"}
@@ -461,6 +466,7 @@ export const CustomerPortal = ({ onBack }) => {
 
       {promiseTarget && <PromiseModal order={promiseTarget} products={products} onClose={() => setPromiseTarget(null)} />}
 
+      {shipmentTarget && <ShipmentModal order={shipmentTarget} isAdmin={false} onClose={() => setShipmentTarget(null)} />}
       {returnTarget && (
         <ReturnModal
           order={returnTarget}

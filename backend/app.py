@@ -2857,7 +2857,11 @@ ORDER_SELECT = """
            IF(cu.customer_type = 'Business', cu.code, NULL) AS OrganizationID,
            cpr.code AS SourceCPRID, o.created_by_user_id AS CreatedByUserID,
            cu.name AS CustomerName, IF(cu.customer_type = 'Business', cu.name, NULL) AS OrganizationName,
-           t.line_count AS ItemCount
+           t.line_count AS ItemCount,
+           (SELECT COALESCE(SUM(f.shipped_qty), 0) FROM v_so_item_fulfilment f WHERE f.order_id = o.id)
+               AS ShippedQuantity,
+           (SELECT c.reduced_subtotal + c.reduced_vat FROM sales_order_closure c WHERE c.order_id = o.id)
+               AS ReducedTotal
     FROM sales_order o
     JOIN customer cu ON cu.id = o.customer_id
     JOIN v_sales_order_total t ON t.order_id = o.id
@@ -2933,6 +2937,14 @@ def get_order(oid):
         items = cursor.fetchall()
         for item in items:
             item['ReturnedQuantity'] = int(item['ReturnedQuantity'])  # SUM trả Decimal
+        cursor.execute("SELECT 1 FROM sales_order_closure c JOIN sales_order o ON o.id = c.order_id WHERE o.code=%s", (oid,))
+        if cursor.fetchone():      # đơn đóng thiếu: chỉ trả được phần đã giao
+            cursor.execute("SELECT i.line_no, f.shipped_qty FROM v_so_item_fulfilment f "
+                           "JOIN sales_order_item i ON i.id = f.order_item_id "
+                           "JOIN sales_order o ON o.id = i.order_id WHERE o.code=%s", (oid,))
+            delivered = {r['line_no']: int(r['shipped_qty']) for r in cursor.fetchall()}
+            for item in items:
+                item['DeliveredQuantity'] = delivered[item['LineNo']]
         order['Items'] = items
         if role == 'admin':
             cursor.execute("""
@@ -3263,27 +3275,6 @@ def accept_order(cursor, order_pk, order_code, lines, user_id):
                             'Đơn đã duyệt và giữ hàng', user_id)
 
 
-def ship_reserved_order(cursor, order_pk, order_code, user_id):
-    """Hoàn tất đơn: tiêu thụ phần đã giữ, lập phiếu xuất cho MỖI kho và ghi sổ xuất."""
-    per_warehouse = {}
-    for r in supply.close_reservations(cursor, order_pk, 'Consumed'):
-        per_warehouse.setdefault(r['warehouse_id'], []).append(r)
-    for warehouse_id, rows in per_warehouse.items():
-        ship_code = next_code(cursor, 'SHP', 'SHP')
-        cursor.execute("""
-            INSERT INTO sales_shipment (code, order_id, warehouse_id, shipped_by_user_id)
-            VALUES (%s, %s, %s, %s)
-        """, (ship_code, order_pk, warehouse_id, user_id))
-        ship_pk = cursor.lastrowid
-        for r in rows:
-            cursor.execute("""
-                INSERT INTO sales_shipment_item (shipment_id, order_id, order_item_id, quantity)
-                VALUES (%s, %s, %s, %s)
-            """, (ship_pk, order_pk, r['order_item_id'], r['quantity']))
-            stock_change(cursor, r['product_id'], warehouse_id, -int(r['quantity']), 'SalesIssue', 'SalesShipment',
-                         ship_pk, f'Xuất kho cho đơn {order_code}', user_id)
-
-
 def reverse_issue_for_order(cursor, order_pk, order_code, user_id):
     """Hủy đơn đã xuất kho: hoàn đúng SL đã xuất về đúng kho (theo sổ kho), hủy hóa đơn."""
     cursor.execute("""
@@ -3381,6 +3372,15 @@ def update_order_status(oid):
         lines = supply.order_lines(cursor, order['id'])
         product_ids = [l['product_id'] for l in lines]
         supply.lock_products(cursor, product_ids)
+        if (new_status == 'Cancelled' and supply.has_reservations(cursor, order['id'])   # đơn cũ: hoàn kho như trước
+                and has_dispatched(cursor, order['id'])):
+            conn.rollback()
+            return jsonify({'error': 'Đơn đã giao một phần: dùng "Đóng phần còn lại" thay vì hủy', 'code': 409}), 409
+        if new_status == 'Completed' and open_shipments(cursor, order['id']):
+            conn.rollback()
+            return jsonify({'error': 'Còn đợt giao đang mở: xuất kho hoặc hủy các đợt đó trước', 'code': 409}), 409
+        if new_status == 'Cancelled':
+            cancel_open_shipments(cursor, order['id'], user_id, 'Đơn bị hủy')
         # Hủy đơn đã duyệt: nhả phần đang giữ; đơn cũ (đã trừ kho lúc duyệt) thì hoàn đúng kho theo sổ kho.
         if new_status == 'Cancelled' and order['Status'] in ('Accepted', 'Processing'):
             cursor.execute("""
@@ -5317,6 +5317,346 @@ def supplier_submit_quote(rfqid):
     return run_transaction(work)
 
 
+# ══════════════════════════════════════════════════════
+#  Phase 3.3: giao hàng nhiều đợt
+# ══════════════════════════════════════════════════════
+
+SHIPMENT_STEPS = ('Draft', 'Picking', 'Packed', 'Dispatched', 'Delivered')
+OPEN_SHIPMENT = "('Draft','Picking','Packed')"
+SHIPPED_SHIPMENT = "('Dispatched','Delivered')"
+
+
+def shipment_event(cursor, shipment_pk, old, new, user_id, note=None):
+    cursor.execute("INSERT INTO shipment_event (shipment_id, from_status, to_status, note, changed_by_user_id) "
+                   "VALUES (%s, %s, %s, %s, %s)", (shipment_pk, old, new, note, user_id))
+
+
+def insert_shipment(cursor, order_pk, warehouse_id, status, quantities, user_id):
+    """quantities: [(order_item_id, số lượng)]."""
+    code = next_code(cursor, 'SHP', 'SHP')
+    cursor.execute("""
+        INSERT INTO sales_shipment (code, order_id, warehouse_id, status, shipped_at, shipped_by_user_id)
+        VALUES (%s, %s, %s, %s, IF(%s = 'Dispatched', NOW(), NULL), %s)
+    """, (code, order_pk, warehouse_id, status, status, user_id if status == 'Dispatched' else None))
+    shipment_pk = cursor.lastrowid
+    for item_id, quantity in quantities:
+        cursor.execute("INSERT INTO sales_shipment_item (shipment_id, order_id, order_item_id, quantity) "
+                       "VALUES (%s, %s, %s, %s)", (shipment_pk, order_pk, item_id, quantity))
+    shipment_event(cursor, shipment_pk, None, status, user_id)
+    return shipment_pk, code
+
+
+def shipment_quantities(cursor, order_pk, statuses):
+    """{(order_item_id, warehouse_id): số lượng} trong các đợt ở nhóm trạng thái."""
+    cursor.execute(f"""
+        SELECT si.order_item_id, s.warehouse_id, SUM(si.quantity) AS n
+        FROM sales_shipment_item si JOIN sales_shipment s ON s.id = si.shipment_id
+        WHERE s.order_id=%s AND s.status IN {statuses}
+        GROUP BY si.order_item_id, s.warehouse_id
+    """, (order_pk,))
+    return {(r['order_item_id'], r['warehouse_id']): int(r['n']) for r in cursor.fetchall()}
+
+
+def held_quantities(cursor, order_pk):
+    cursor.execute("""
+        SELECT r.order_item_id, r.warehouse_id, SUM(r.quantity) AS n
+        FROM stock_reservation r JOIN sales_order_item i ON i.id = r.order_item_id
+        WHERE i.order_id=%s AND r.status='Active' GROUP BY r.order_item_id, r.warehouse_id
+    """, (order_pk,))
+    return {(r['order_item_id'], r['warehouse_id']): int(r['n']) for r in cursor.fetchall()}
+
+
+def consume_reservation(cursor, order_item_id, warehouse_id, quantity):
+    """Xuất một phần hàng đang giữ. Tách bản ghi để tổng Active vẫn bằng `reserved`."""
+    cursor.execute("SELECT id, product_id, quantity, created_by_user_id FROM stock_reservation "
+                   "WHERE order_item_id=%s AND warehouse_id=%s AND status='Active' ORDER BY id FOR UPDATE",
+                   (order_item_id, warehouse_id))
+    left = quantity
+    for row in cursor.fetchall():
+        take = min(left, int(row['quantity']))
+        if not take:
+            break
+        cursor.execute("UPDATE stock_balance SET reserved = reserved - %s "
+                       "WHERE warehouse_id=%s AND product_id=%s AND reserved >= %s",
+                       (take, warehouse_id, row['product_id'], take))
+        if cursor.rowcount != 1:
+            raise RuntimeError(f'Lệch dữ liệu giữ hàng ở reservation {row["id"]}')
+        if take == int(row['quantity']):
+            cursor.execute("UPDATE stock_reservation SET status='Consumed', closed_at=NOW() WHERE id=%s", (row['id'],))
+        else:
+            cursor.execute("UPDATE stock_reservation SET quantity = quantity - %s WHERE id=%s", (take, row['id']))
+            cursor.execute("INSERT INTO stock_reservation (order_item_id, warehouse_id, product_id, quantity, status, "
+                           "closed_at, created_by_user_id) VALUES (%s, %s, %s, %s, 'Consumed', NOW(), %s)",
+                           (order_item_id, warehouse_id, row['product_id'], take, row['created_by_user_id']))
+        left -= take
+    if left:
+        raise ApiError('Phần giữ hàng không còn đủ cho đợt giao này', 409)
+
+
+def ship_reserved_order(cursor, order_pk, order_code, user_id):
+    """Hoàn tất đơn: xuất toàn bộ phần còn giữ, một phiếu cho mỗi kho."""
+    per_warehouse = {}
+    for r in supply.close_reservations(cursor, order_pk, 'Consumed'):
+        per_warehouse.setdefault(r['warehouse_id'], []).append(r)
+    for warehouse_id, rows in per_warehouse.items():
+        totals = {}
+        for r in rows:
+            totals[r['order_item_id']] = totals.get(r['order_item_id'], 0) + int(r['quantity'])
+        ship_pk, _ = insert_shipment(cursor, order_pk, warehouse_id, 'Dispatched', list(totals.items()), user_id)
+        for r in rows:
+            stock_change(cursor, r['product_id'], warehouse_id, -int(r['quantity']), 'SalesIssue', 'SalesShipment',
+                         ship_pk, f'Xuất kho cho đơn {order_code}', user_id)
+
+
+def open_shipments(cursor, order_pk):
+    cursor.execute(f"SELECT id, status FROM sales_shipment WHERE order_id=%s AND status IN {OPEN_SHIPMENT} FOR UPDATE",
+                   (order_pk,))
+    return cursor.fetchall()
+
+
+def cancel_open_shipments(cursor, order_pk, user_id, note):
+    for shipment in open_shipments(cursor, order_pk):
+        cursor.execute("UPDATE sales_shipment SET status='Cancelled' WHERE id=%s", (shipment['id'],))
+        shipment_event(cursor, shipment['id'], shipment['status'], 'Cancelled', user_id, note)
+
+
+def has_dispatched(cursor, order_pk):
+    cursor.execute(f"SELECT 1 FROM sales_shipment WHERE order_id=%s AND status IN {SHIPPED_SHIPMENT} LIMIT 1",
+                   (order_pk,))
+    return cursor.fetchone() is not None
+
+
+def locked_order(cursor, oid):
+    cursor.execute("SELECT id, status FROM sales_order WHERE code=%s FOR UPDATE", (oid,))
+    order = cursor.fetchone()
+    if not order:
+        raise ApiError('Không tìm thấy đơn hàng', 404)
+    return order
+
+
+@app.route('/api/orders/<oid>/shipments', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_order_shipments(oid):
+    claims = get_jwt()
+    is_admin = claims.get('role') == 'admin'
+
+    def work(cursor):
+        order = find_order(cursor, oid, None if is_admin else claims_customer_code(claims))
+        if not order or (not is_admin and not claims_customer_code(claims)):
+            raise ApiError('Không tìm thấy đơn hàng', 404)
+        cursor.execute("SELECT id, status FROM sales_order WHERE code=%s", (oid,))
+        order = cursor.fetchone()
+        lines = supply.order_lines(cursor, order['id'])
+        shipped = shipment_quantities(cursor, order['id'], SHIPPED_SHIPMENT)
+        planned = shipment_quantities(cursor, order['id'], OPEN_SHIPMENT)
+        total = lambda source, item: sum(n for (i, _), n in source.items() if i == item)
+        names = {}
+        cursor.execute("SELECT i.id, p.name FROM sales_order_item i JOIN product p ON p.id = i.product_id "
+                       "WHERE i.order_id=%s", (order['id'],))
+        for r in cursor.fetchall():
+            names[r['id']] = r['name']
+        rows = [{'LineNo': l['line_no'], 'ProductID': l['sku'], 'ProductName': names.get(l['id']),
+                 'Ordered': l['quantity'], 'Shipped': total(shipped, l['id']), 'Planned': total(planned, l['id']),
+                 'Remaining': l['quantity'] - total(shipped, l['id'])} for l in lines]
+
+        cursor.execute("""
+            SELECT s.id, s.code, s.status, s.shipped_at, w.code AS warehouse
+            FROM sales_shipment s JOIN warehouse w ON w.id = s.warehouse_id
+            WHERE s.order_id=%s ORDER BY s.id
+        """, (order['id'],))
+        shipments = cursor.fetchall()
+        cursor.execute("""
+            SELECT si.shipment_id, i.line_no, si.quantity FROM sales_shipment_item si
+            JOIN sales_order_item i ON i.id = si.order_item_id
+            WHERE si.order_id=%s ORDER BY i.line_no
+        """, (order['id'],))
+        items = cursor.fetchall()
+        history = []
+        if is_admin:
+            cursor.execute("""
+                SELECT e.shipment_id, e.from_status, e.to_status, e.note, e.changed_at, u.username
+                FROM shipment_event e JOIN sales_shipment s ON s.id = e.shipment_id
+                LEFT JOIN app_user u ON u.id = e.changed_by_user_id
+                WHERE s.order_id=%s ORDER BY e.id
+            """, (order['id'],))
+            history = cursor.fetchall()
+        out = []
+        for s in shipments:
+            if not is_admin and s['status'] == 'Cancelled':
+                continue
+            entry = {'ShipmentID': s['code'], 'Status': s['status'], 'ShippedAt': s['shipped_at'],
+                     'Items': [{'LineNo': i['line_no'], 'Quantity': i['quantity']} for i in items
+                               if i['shipment_id'] == s['id']]}
+            if is_admin:
+                entry['WarehouseID'] = s['warehouse']
+                entry['History'] = [{'From': e['from_status'], 'To': e['to_status'], 'Note': e['note'],
+                                     'At': e['changed_at'], 'By': e['username']}
+                                    for e in history if e['shipment_id'] == s['id']]
+            out.append(entry)
+
+        live = [s['status'] for s in shipments if s['status'] in ('Dispatched', 'Delivered')]
+        if not live:
+            state = 'NotShipped'
+        elif order['status'] == 'Completed' or not any(r['Remaining'] for r in rows):
+            state = 'Delivered' if all(x == 'Delivered' for x in live) else 'Shipped'
+        else:
+            state = 'PartiallyShipped'
+        cursor.execute("SELECT reason, reduced_subtotal, reduced_vat, closed_at FROM sales_order_closure "
+                       "WHERE order_id=%s", (order['id'],))
+        closure = cursor.fetchone()
+        body = {'OrderID': oid, 'OrderStatus': order['status'], 'State': state, 'Lines': rows, 'Shipments': out,
+                'Closure': closure and {'Reason': closure['reason'], 'ReducedSubtotal': closure['reduced_subtotal'],
+                                        'ReducedVat': closure['reduced_vat'], 'ClosedAt': closure['closed_at']}}
+        if is_admin:
+            held = held_quantities(cursor, order['id'])
+            cursor.execute("SELECT id, code FROM warehouse")
+            warehouses = {r['id']: r['code'] for r in cursor.fetchall()}
+            line_no = {l['id']: l['line_no'] for l in lines}
+            open_order = order['status'] in ('Accepted', 'Processing')
+            body['Plannable'] = sorted(
+                ({'LineNo': line_no[item], 'WarehouseID': warehouses[wh], 'Quantity': n - planned.get((item, wh), 0)}
+                 for (item, wh), n in held.items() if open_order and n > planned.get((item, wh), 0)),
+                key=lambda p: (p['WarehouseID'], p['LineNo']))
+        return jsonify(json_safe(body))
+    return run_transaction(work)
+
+
+@app.route('/api/orders/<oid>/shipments', methods=['POST'])
+@limiter.limit("30 per minute")
+def create_shipment(oid):
+    def work(cursor):
+        data = rfq_body({'WarehouseID', 'Items'})
+        order = locked_order(cursor, oid)
+        if order['status'] not in ('Accepted', 'Processing'):
+            raise ApiError(f'Không lập được đợt giao cho đơn ở trạng thái {order["status"]}', 409)
+        warehouse_pk = id_of(cursor, 'warehouse', str(data.get('WarehouseID') or '').strip())
+        if not warehouse_pk:
+            raise ApiError('Kho không tồn tại', 400)
+        raw = data.get('Items')
+        if not isinstance(raw, list) or not raw:
+            raise ApiError('Items phải là danh sách dòng cần giao', 400)
+        by_line = {l['line_no']: l for l in supply.order_lines(cursor, order['id'])}
+        held = held_quantities(cursor, order['id'])
+        planned = shipment_quantities(cursor, order['id'], OPEN_SHIPMENT)
+        quantities = {}
+        for entry in raw:
+            try:
+                line_no, quantity = parse_int(entry.get('LineNo')), parse_int(entry.get('Quantity'))
+            except (AttributeError, TypeError, ValueError):
+                raise ApiError('Mỗi dòng cần LineNo và Quantity', 400)
+            if quantity < 1:
+                raise ApiError('Quantity phải lớn hơn 0', 400)
+            line = by_line.get(line_no)
+            if not line or line['id'] in quantities:
+                raise ApiError(f'Dòng {line_no} không thuộc đơn hoặc bị lặp', 409)
+            free = held.get((line['id'], warehouse_pk), 0) - planned.get((line['id'], warehouse_pk), 0)
+            if quantity > free:
+                raise ApiError(f'Dòng {line_no}: kho này chỉ còn {max(free, 0)} đang giữ chưa xếp đợt', 409)
+            quantities[line['id']] = quantity
+        user_id = user_id_by_username(cursor, current_identity())
+        _, code = insert_shipment(cursor, order['id'], warehouse_pk, 'Draft', list(quantities.items()), user_id)
+        cursor.execute("UPDATE sales_order SET status='Processing' WHERE id=%s", (order['id'],))
+        audit(cursor, 'SHIPMENT_CREATED', entity_type='order', entity_id=oid, detail=f'Shipment={code}')
+        return jsonify({'message': f'Đã lập đợt giao {code}', 'ShipmentID': code}), 201
+    return admin_transaction(work)
+
+
+@app.route('/api/shipments/<sid>/status', methods=['PATCH'])
+@limiter.limit("30 per minute")
+def update_shipment_status(sid):
+    def work(cursor):
+        data = rfq_body({'Status', 'Reason'})
+        target = data.get('Status')
+        if target not in SHIPMENT_STEPS[1:] + ('Cancelled',):
+            raise ApiError('Status phải là Picking, Packed, Dispatched, Delivered hoặc Cancelled', 400)
+        cursor.execute("SELECT s.id, s.order_id, o.code AS order_code FROM sales_shipment s "
+                       "JOIN sales_order o ON o.id = s.order_id WHERE s.code=%s", (sid,))
+        found = cursor.fetchone()
+        if not found:
+            raise ApiError('Không tìm thấy đợt giao', 404)
+        order = locked_order(cursor, found['order_code'])      # khóa đơn trước, như mọi thao tác trên đơn
+        cursor.execute("SELECT status, warehouse_id FROM sales_shipment WHERE id=%s FOR UPDATE", (found['id'],))
+        shipment = cursor.fetchone()
+        current = shipment['status']
+        if current == target:
+            return jsonify({'message': f'Đợt giao đã ở trạng thái {target}', 'ShipmentID': sid, 'Status': target})
+        reason = None
+        if target == 'Cancelled':
+            reason = required_reason(data)
+            if current not in ('Draft', 'Picking', 'Packed'):
+                raise ApiError('Đợt đã xuất kho không hủy được; dùng chức năng trả hàng', 409)
+        elif current not in SHIPMENT_STEPS or SHIPMENT_STEPS.index(target) != SHIPMENT_STEPS.index(current) + 1:
+            raise ApiError(f'Không thể chuyển đợt giao từ {current} sang {target}', 409)
+        user_id = user_id_by_username(cursor, current_identity())
+        if target == 'Dispatched':
+            if order['status'] not in ('Accepted', 'Processing'):
+                raise ApiError(f'Đơn đang ở trạng thái {order["status"]}, không xuất kho được', 409)
+            lines = {l['id']: l for l in supply.order_lines(cursor, order['id'])}
+            supply.lock_products(cursor, [l['product_id'] for l in lines.values()])
+            cursor.execute("SELECT order_item_id, quantity FROM sales_shipment_item WHERE shipment_id=%s",
+                           (found['id'],))
+            items = sorted(cursor.fetchall(), key=lambda i: lines[i['order_item_id']]['product_id'])
+            for item in items:
+                consume_reservation(cursor, item['order_item_id'], shipment['warehouse_id'], int(item['quantity']))
+                stock_change(cursor, lines[item['order_item_id']]['product_id'], shipment['warehouse_id'],
+                             -int(item['quantity']), 'SalesIssue', 'SalesShipment', found['id'],
+                             f'Xuất kho {sid} cho đơn {found["order_code"]}', user_id)
+            cursor.execute("UPDATE sales_shipment SET shipped_at=NOW(), shipped_by_user_id=%s WHERE id=%s",
+                           (user_id, found['id']))
+        cursor.execute("UPDATE sales_shipment SET status=%s WHERE id=%s", (target, found['id']))
+        shipment_event(cursor, found['id'], current, target, user_id, reason)
+        if target == 'Dispatched' and not held_quantities(cursor, order['id']):
+            cursor.execute("UPDATE sales_order SET status='Completed' WHERE id=%s", (order['id'],))
+            audit(cursor, 'ORDER_STATUS_CHANGED', entity_type='order', entity_id=found['order_code'],
+                  from_status=order['status'], to_status='Completed', detail='Đã xuất đủ mọi đợt')
+        audit(cursor, 'SHIPMENT_STATUS_CHANGED', entity_type='order', entity_id=found['order_code'],
+              from_status=current, to_status=target, detail=f'Shipment={sid}')
+        return jsonify({'message': 'Đã cập nhật đợt giao', 'ShipmentID': sid, 'Status': target})
+    try:
+        return admin_transaction(work)
+    except ValueError as e:        # stock_change: tồn không đủ
+        return jsonify({'error': str(e), 'code': 409}), 409
+
+
+@app.route('/api/orders/<oid>/close-short', methods=['POST'])
+@limiter.limit("10 per minute")
+def close_order_short(oid):
+    """D9: đã giao một phần, bỏ phần còn lại. Hóa đơn giữ nguyên, ghi khoản điều chỉnh giảm."""
+    def work(cursor):
+        reason = required_reason(rfq_body({'Reason'}))
+        order = locked_order(cursor, oid)
+        if (order['status'] not in ('Accepted', 'Processing') or not supply.has_reservations(cursor, order['id'])
+                or not has_dispatched(cursor, order['id'])):
+            raise ApiError('Chỉ đóng phần còn lại của đơn đang giao đã xuất ít nhất một đợt; '
+                           'chưa xuất gì thì hủy đơn', 409)
+        product_ids = [l['product_id'] for l in supply.order_lines(cursor, order['id'])]
+        supply.lock_products(cursor, product_ids)
+        user_id = user_id_by_username(cursor, current_identity())
+        cancel_open_shipments(cursor, order['id'], user_id, f'Đóng đơn: {reason}'[:255])
+        supply.close_reservations(cursor, order['id'], 'Released')
+        cursor.execute("""
+            SELECT i.quantity, i.line_net, i.vat_amount, f.shipped_qty
+            FROM sales_order_item i JOIN v_so_item_fulfilment f ON f.order_item_id = i.id
+            WHERE i.order_id=%s
+        """, (order['id'],))
+        subtotal, vat = Decimal(0), Decimal(0)
+        for r in cursor.fetchall():
+            missing = r['quantity'] - int(r['shipped_qty'])
+            if missing > 0:
+                share = lambda amount: (amount * missing / r['quantity']).quantize(Decimal('0.01'),
+                                                                                  rounding=ROUND_HALF_UP)
+                subtotal, vat = subtotal + share(r['line_net']), vat + share(r['vat_amount'])
+        cursor.execute("INSERT INTO sales_order_closure (order_id, reason, reduced_subtotal, reduced_vat, "
+                       "closed_by_user_id) VALUES (%s, %s, %s, %s, %s)", (order['id'], reason, subtotal, vat, user_id))
+        cursor.execute("UPDATE sales_order SET status='Completed' WHERE id=%s", (order['id'],))
+        affected = supply.recompute(cursor, product_ids, f'Đơn {oid} đóng phần còn lại', user_id)
+        audit(cursor, 'ORDER_CLOSED_SHORT', entity_type='order', entity_id=oid, from_status=order['status'],
+              to_status='Completed', detail=f'Reduced={subtotal + vat} Reason={reason}'[:255])
+        return jsonify({'message': 'Đã đóng phần còn lại của đơn', 'OrderID': oid,
+                        'ReducedTotal': float(subtotal + vat), 'AffectedPromises': affected})
+    return admin_transaction(work)
+
+
 def promise_view(cursor, order, oid, detailed):
     """Trạng thái lời hứa của đơn. Khách chỉ thấy ngày của đơn mình, không thấy nguồn/lý do nội bộ."""
     today = date.today()
@@ -5605,6 +5945,10 @@ def add_return_order():
             conn.rollback()
             return jsonify({'error': 'Đơn có nhiều dòng hàng: cần chỉ rõ ProductID cần trả', 'code': 400}), 400
         item = order_items[0]
+        cursor.execute("SELECT 1 FROM sales_order_closure WHERE order_id=%s", (order['id'],))
+        if cursor.fetchone():
+            cursor.execute("SELECT shipped_qty FROM v_so_item_fulfilment WHERE order_item_id=%s", (item['id'],))
+            item['quantity'] = int(cursor.fetchone()['shipped_qty'])
         if quantity > int(item['quantity']):
             conn.rollback()
             return jsonify({'error': f'Số lượng trả vượt quá số lượng đơn ({item["quantity"]})', 'code': 400}), 400
@@ -6117,9 +6461,10 @@ NET_SALES_FROM = """
                  JOIN sales_return_item ri ON ri.return_id = r.id
                  JOIN sales_order_item oi ON oi.id = ri.order_item_id
                 WHERE r.status = 'Received' GROUP BY r.order_id) rt ON rt.order_id = o.id
+    LEFT JOIN sales_order_closure cl ON cl.order_id = o.id
     WHERE o.status = 'Completed'
 """
-NET_SALES_SUM = "COALESCE(SUM(t.subtotal - COALESCE(rt.returned, 0)), 0)"
+NET_SALES_SUM = "COALESCE(SUM(t.subtotal - COALESCE(cl.reduced_subtotal, 0) - COALESCE(rt.returned, 0)), 0)"
 # giá trị tồn theo giá vốn của NCC ưu tiên, chưa có thì theo giá niêm yết
 UNIT_VALUE_SQL = ("COALESCE((SELECT sp.unit_cost FROM supplier_product sp "
                   "WHERE sp.product_id = p.id AND sp.is_preferred = 1 LIMIT 1), p.list_price)")

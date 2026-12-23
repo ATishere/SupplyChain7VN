@@ -34,6 +34,7 @@ import { OrgRequests } from "./pages/org/OrgRequests";
 import { ReturnModal } from "./components/orders/ReturnModal";
 import { AvailabilityModal } from "./components/orders/AvailabilityModal";
 import { PromiseModal } from "./components/orders/PromiseModal";
+import { ShipmentModal } from "./components/orders/ShipmentModal";
 import { PoScheduleModal } from "./components/purchasing/PoScheduleModal";
 import { Tag } from "./components/ui/notice";
 import { fmtDay, todayIso, orderPromiseState, PROMISE_STATE } from "./utils/promise";
@@ -214,6 +215,12 @@ const InvoiceModal = ({ order, customer, onClose }) => {
                       <span style={{ fontSize:13, fontWeight:700, color:"rgba(255,255,255,0.85)", letterSpacing:1 }}>TỔNG CỘNG</span>
                       <span data-testid="invoice-total" style={{ fontSize:22, fontWeight:800, color:"#fff" }}>{fmtVnd(total)}</span>
                     </div>
+                    {Number(order.ReducedTotal) > 0 && (
+                      <div style={{ padding:"10px 4px", fontSize:13, color:"#666" }}>
+                        <div style={{ display:"flex", justifyContent:"space-between" }}><span>Giảm trừ phần không giao</span><span style={{ fontWeight:600 }}>−{fmtVnd(Number(order.ReducedTotal))}</span></div>
+                        <div style={{ display:"flex", justifyContent:"space-between", fontWeight:800 }}><span>Còn phải thu</span><span data-testid="invoice-due">{fmtVnd(total - Number(order.ReducedTotal))}</span></div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1071,6 +1078,7 @@ const Orders = ({ refreshPending, role, userId }) => {
   const [returnTarget, setReturnTarget] = useState(null);
   const [availability, setAvailability] = useState(null);
   const [promiseTarget, setPromiseTarget] = useState(null);
+  const [shipmentTarget, setShipmentTarget] = useState(null);
   const [promiseStates, setPromiseStates] = useState({});
   const askedPromises = useRef(new Set());
   const resetPromiseStates = useCallback(() => { askedPromises.current.clear(); setPromiseStates({}); }, []);
@@ -1307,6 +1315,11 @@ const Orders = ({ refreshPending, role, userId }) => {
                             : <button type="button" className="btn-teal" onClick={()=>setAvailability({ order:o })} style={{ padding:"5px 12px", fontSize:12 }}>{o.Status === "Pending" ? "Khả năng giao" : "Lịch sử giao"}</button>}
                         </div>
                       )}
+                      {["Accepted","Processing","Completed"].includes(o.Status) && (
+                        <div style={{ marginBottom: 6 }}>
+                          <button type="button" className="btn-ghost" onClick={()=>setShipmentTarget(o)} style={{ padding:"5px 12px", fontSize:12 }}>Đợt giao</button>
+                        </div>
+                      )}
                       {isOrgView ? (
                         o.Status === "Completed" ? (
                           <button className="btn-ghost" onClick={()=>setReturnTarget(o)} style={{ padding:"5px 12px", fontSize:12 }}>Trả hàng</button>
@@ -1404,6 +1417,8 @@ const Orders = ({ refreshPending, role, userId }) => {
       )}
 
       {promiseTarget && <PromiseModal order={promiseTarget} products={products} onClose={()=>setPromiseTarget(null)} />}
+
+      {shipmentTarget && <ShipmentModal order={shipmentTarget} isAdmin={!isOrgView} onClose={()=>setShipmentTarget(null)} onChanged={load} />}
     </div>
   );
 };

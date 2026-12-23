@@ -40,6 +40,7 @@ _ADMIN_ONLY = (
     'get_dashboard_summary',
     'get_po_supplier_responses', 'decide_po_date_proposal',
     'get_rfqs', 'add_rfq', 'get_rfq', 'publish_rfq', 'close_rfq', 'cancel_rfq', 'award_rfq',
+    'create_shipment', 'update_shipment_status', 'close_order_short',
 )
 
 _SIGNED_IN = ('auth_me', 'auth_logout', 'auth_change_password')
@@ -55,6 +56,7 @@ _FOR_EVERYONE = (
     'get_customer_purchase_requests', 'get_customer_purchase_request',
     'update_customer_purchase_request_status',
     'get_orders', 'get_order', 'add_order', 'update_order_status', 'get_order_promise',
+    'get_order_shipments',
     'get_returns', 'add_return_order',
 )
 

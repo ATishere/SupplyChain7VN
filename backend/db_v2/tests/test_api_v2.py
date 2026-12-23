@@ -1523,3 +1523,171 @@ def test_rfq_concurrent_quotes_keep_distinct_versions(env):
     job = lambda price: ("rfq1", "post", f"/api/supplier/rfqs/{rfq}/quotes", _offer(price=price))
     results = _race(env, [job(100), job(200), job(300)])
     assert sorted(body["Version"] for code, body in results if code == 201) == [1, 2, 3], results
+
+
+# ── Phase 3.3: giao hàng nhiều đợt ─────────────────────────────────────────
+def _accepted(env, sku, qty, stock=None, warehouses=("W-S2A",)):
+    s2_product(env, sku, stock=qty if stock is None else stock, warehouses=warehouses)
+    order = s2_order(env, sku, qty)
+    assert status(env, order, "Accepted").status_code == 200
+    return order
+
+
+def _ships(env, order, who="admin"):
+    return call(env, who, "get", f"/api/orders/{order}/shipments").get_json()
+
+
+def _plan(env, order, qty, warehouse="W-S2A", line=1):
+    return call(env, "admin", "post", f"/api/orders/{order}/shipments",
+                json={"WarehouseID": warehouse, "Items": [{"LineNo": line, "Quantity": qty}]})
+
+
+def _move(env, shipment, to, **extra):
+    return call(env, "admin", "patch", f"/api/shipments/{shipment}/status", json={"Status": to, **extra})
+
+
+def _dispatch(env, shipment):
+    for step in ("Picking", "Packed", "Dispatched"):
+        r = _move(env, shipment, step)
+        assert r.status_code == 200, (step, r.get_json())
+    return r.get_json()
+
+
+def _order_status(env, order):
+    return call(env, "admin", "get", f"/api/orders/{order}").get_json()["Status"]
+
+
+def _revenue(env):
+    return adm(env, "get", "/api/dashboard/summary")["totals"]["Revenue"]
+
+
+def test_ship_in_two_batches(env):
+    order = _accepted(env, "SH-A", 10)
+    view = _ships(env, order)
+    assert view["State"] == "NotShipped" and view["Plannable"] == [{"LineNo": 1, "WarehouseID": "W-S2A", "Quantity": 10}]
+    assert _plan(env, order, 11).status_code == 409
+    assert _plan(env, order, 0).status_code == 400
+    assert _plan(env, order, 1, line=9).status_code == 409
+    first = _plan(env, order, 4).get_json()["ShipmentID"]
+    assert _order_status(env, order) == "Processing"
+    assert _plan(env, order, 7).status_code == 409                          # 4 đã nằm trong đợt đang mở
+    assert balance(env, "SH-A") == (10, 10)                                 # lập đợt chưa trừ kho
+    assert _move(env, first, "Dispatched").status_code == 409               # không nhảy bước
+    _dispatch(env, first)
+    assert balance(env, "SH-A") == (6, 6)
+    assert _move(env, first, "Dispatched").status_code == 200               # gọi lại không trừ lần hai
+    assert balance(env, "SH-A") == (6, 6)
+    assert _move(env, first, "Cancelled", Reason="x").status_code == 409
+    view = _ships(env, order)
+    assert view["State"] == "PartiallyShipped"
+    line = view["Lines"][0]
+    assert (line["Ordered"], line["Shipped"], line["Planned"], line["Remaining"]) == (10, 4, 0, 6)
+    second = _plan(env, order, 6).get_json()["ShipmentID"]
+    _dispatch(env, second)
+    assert balance(env, "SH-A") == (0, 0) and _order_status(env, order) == "Completed"
+    assert _ships(env, order)["State"] == "Shipped"
+    for shipment in (first, second):
+        assert _move(env, shipment, "Delivered").status_code == 200
+    assert _ships(env, order)["State"] == "Delivered"
+    assert_reservations_clean(env)
+
+
+def test_cancel_shipment_frees_the_plan_but_keeps_the_hold(env):
+    order = _accepted(env, "SH-B", 5)
+    shipment = _plan(env, order, 5).get_json()["ShipmentID"]
+    assert _move(env, shipment, "Cancelled").status_code == 400             # thiếu lý do
+    assert status(env, order, "Completed").status_code == 409               # còn đợt đang mở
+    assert _move(env, shipment, "Cancelled", Reason="soạn nhầm").status_code == 200
+    assert balance(env, "SH-B") == (5, 5)
+    assert _move(env, shipment, "Picking").status_code == 409
+    assert _plan(env, order, 5).status_code == 201
+
+
+def test_complete_button_ships_only_the_rest(env):
+    order = _accepted(env, "SH-C", 8)
+    _dispatch(env, _plan(env, order, 3).get_json()["ShipmentID"])
+    assert status(env, order, "Completed").status_code == 200
+    assert balance(env, "SH-C") == (0, 0)
+    assert sorted(s["Items"][0]["Quantity"] for s in _ships(env, order)["Shipments"]) == [3, 5]
+    assert_reservations_clean(env)
+
+
+def test_cancel_before_any_dispatch(env):
+    order = _accepted(env, "SH-D", 4)
+    shipment = _plan(env, order, 4).get_json()["ShipmentID"]
+    assert status(env, order, "Cancelled").status_code == 200
+    assert balance(env, "SH-D") == (4, 0)
+    assert [s["Status"] for s in _ships(env, order)["Shipments"]] == ["Cancelled"]
+    assert _move(env, shipment, "Picking").status_code == 409
+    assert _plan(env, order, 1).status_code == 409
+
+
+def test_close_short_releases_only_the_unshipped_part(env):
+    revenue = _revenue(env)
+    order = _accepted(env, "SH-E", 10)                                       # 10 x 1000, VAT theo sản phẩm
+    close = lambda **body: call(env, "admin", "post", f"/api/orders/{order}/close-short", json=body)
+    assert close(Reason="x").status_code == 409                              # chưa giao gì => hủy đơn
+    _dispatch(env, _plan(env, order, 4).get_json()["ShipmentID"])
+    open_one = _plan(env, order, 2).get_json()["ShipmentID"]
+    assert status(env, order, "Cancelled").status_code == 409
+    assert close().status_code == 400
+    r = close(Reason="khách không lấy phần còn lại")
+    assert r.status_code == 200, r.get_json()
+    assert balance(env, "SH-E") == (6, 0) and _order_status(env, order) == "Completed"
+    assert close(Reason="lại").status_code == 409
+    view = _ships(env, order)
+    rate = float(call(env, "admin", "get", f"/api/orders/{order}").get_json()["Items"][0]["VatRate"])
+    assert view["Closure"]["ReducedSubtotal"] == 6000 and view["Closure"]["ReducedVat"] == 6000 * rate / 100
+    assert {s["ShipmentID"]: s["Status"] for s in view["Shipments"]}[open_one] == "Cancelled"
+    assert _revenue(env) == revenue + 4000
+    ret = lambda qty: call(env, "admin", "post", "/api/returns",
+                           json={"OriginalOrderID": order, "Quantity": qty, "Reason": "lỗi"})
+    assert ret(5).status_code in (400, 409)                                  # chỉ giao 4
+    assert call(env, "admin", "get", f"/api/orders/{order}").get_json()["Items"][0]["DeliveredQuantity"] == 4
+    assert ret(4).status_code == 201
+    assert sql(env, "SELECT * FROM v_over_shipped") == []
+    assert_reservations_clean(env)
+
+
+def test_shipment_visibility(env):
+    order = _accepted(env, "SH-F", 2)
+    _plan(env, order, 2)
+    mine = _ships(env, order, who="org")
+    owner = call(env, "admin", "get", f"/api/orders/{order}").get_json()["CustomerID"]
+    if owner == "ORG-T1":
+        assert "Plannable" not in mine and "W-S2A" not in str(mine)
+    other = _ships(env, order, who="iso_b")
+    assert other["code"] == 404
+
+
+def test_shipment_across_warehouses_and_double_dispatch(env):
+    s2_product(env, "SH-G", stock=3, warehouses=("W-S2A",))
+    adm(env, "post", "/api/inventory", json={"ProductID": "SH-G", "WarehouseID": "W-T1", "QuantityAvailable": 3})
+    order = s2_order(env, "SH-G", 6)
+    assert status(env, order, "Accepted").status_code == 200
+    assert _plan(env, order, 4).status_code == 409                          # kho này chỉ giữ 3
+    one = _plan(env, order, 3).get_json()["ShipmentID"]
+    two = _plan(env, order, 3, warehouse="W-T1").get_json()["ShipmentID"]
+    for shipment in (one, two):
+        _move(env, shipment, "Picking")
+        _move(env, shipment, "Packed")
+    job = lambda sid: ("admin", "patch", f"/api/shipments/{sid}/status", {"Status": "Dispatched"})
+    assert [code for code, _ in _race(env, [job(one), job(one), job(two), job(two)])] == [200] * 4
+    assert balance(env, "SH-G") == (0, 0) and _order_status(env, order) == "Completed"
+    assert_reservations_clean(env)
+
+
+def test_shipment_migrations_can_run_again(env):
+    """026-030 chạy lại được trên DB đã có đợt giao."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import migrate
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM schema_version WHERE version BETWEEN 26 AND 30")
+        conn.commit()
+        cur.close()
+        assert migrate.migrate(conn, out=lambda *_: None) == [26, 27, 28, 29, 30]
+    finally:
+        conn.close()
+    assert sql(env, "SELECT * FROM v_over_shipped") == []
