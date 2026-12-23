@@ -9,6 +9,8 @@ dự kiến, chưa quá hạn; thiếu thì ngày là None; nguồn bị loại 
 import json
 from datetime import date
 
+import bins
+
 ISOLATION = 'READ COMMITTED'      # sau khi có khóa sản phẩm, câu SELECT thường phải thấy commit mới nhất
 
 EXCLUDE_REASONS = {
@@ -49,7 +51,11 @@ def reserve_lines(cursor, lines, user_id):
     for line in sorted(lines, key=lambda l: (l['product_id'], l['id'])):
         cursor.execute("SELECT warehouse_id, on_hand - reserved AS avail FROM stock_balance "
                        "WHERE product_id=%s ORDER BY warehouse_id FOR UPDATE", (line['product_id'],))
-        rows = [r for r in cursor.fetchall() if r['warehouse_id'] not in excluded and int(r['avail']) > 0]
+        found = cursor.fetchall()
+        dead = bins.expired(cursor, line['product_id'])
+        rows = [{**r, 'avail': int(r['avail']) - dead.get(r['warehouse_id'], 0)} for r in found
+                if r['warehouse_id'] not in excluded]
+        rows = [r for r in rows if r['avail'] > 0]
         rows.sort(key=lambda r: (-int(r['avail']), r['warehouse_id']))
         need = int(line['quantity'])
         total = sum(int(r['avail']) for r in rows)
@@ -140,13 +146,15 @@ def po_line_state(row, today):
 def supply_sources(cursor, product_id, today):
     """Mọi nguồn của sản phẩm: kho (theo mã) rồi PO (theo ngày). `available` là phần còn chưa ai chiếm."""
     cursor.execute("""
-        SELECT w.code, b.on_hand, b.reserved, w.status, w.deleted_at
+        SELECT w.code, b.warehouse_id, b.on_hand, b.reserved, w.status, w.deleted_at
         FROM stock_balance b JOIN warehouse w ON w.id = b.warehouse_id
         WHERE b.product_id=%s ORDER BY w.code
     """, (product_id,))
     sources = []
-    for r in cursor.fetchall():
-        free = int(r['on_hand']) - int(r['reserved'])
+    balances = cursor.fetchall()
+    dead = bins.expired(cursor, product_id)
+    for r in balances:
+        free = int(r['on_hand']) - int(r['reserved']) - dead.get(r.get('warehouse_id'), 0)
         reason = 'WAREHOUSE_INACTIVE' if (r['deleted_at'] or r['status'] != 'Active') else None
         if free > 0:
             sources.append({'type': 'stock', 'ref': r['code'], 'quantity': free,

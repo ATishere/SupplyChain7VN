@@ -36,6 +36,7 @@ import { AvailabilityModal } from "./components/orders/AvailabilityModal";
 import { PromiseModal } from "./components/orders/PromiseModal";
 import { ShipmentModal } from "./components/orders/ShipmentModal";
 import { LocationModal } from "./components/warehouses/LocationModal";
+import { LotsModal, TrackingModal, LotTextarea, isTracked, parseLots, lotHint } from "./components/warehouses/Lots";
 import { PoScheduleModal } from "./components/purchasing/PoScheduleModal";
 import { Tag } from "./components/ui/notice";
 import { fmtDay, todayIso, orderPromiseState, PROMISE_STATE } from "./utils/promise";
@@ -584,6 +585,7 @@ const Suppliers = () => {
 
 // ══ PRODUCTS ══════════════════════════════════════════════════════════════════
 const Products = () => {
+  const [trackTarget, setTrackTarget] = useState(null);
   const [data, setData]         = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [loading, setLoading]   = useState(true);
@@ -641,6 +643,7 @@ const Products = () => {
                 <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
                   <span style={{ fontFamily:"var(--font-head)", fontSize:22, fontWeight:700, color:"var(--text)" }}>{fmtVnd(p.UnitPrice)}</span>
                   <div style={{ display:"flex", gap:8 }}>
+                    <button className="btn-ghost" onClick={()=>setTrackTarget(p)} style={{ fontSize:12, padding:"5px 12px" }}>{p.TrackingMode === "lot" ? "Theo lô" : p.TrackingMode === "serial" ? "Theo serial" : "Theo dõi lô"}</button>
                     <button className="btn-ghost" onClick={()=>{setForm({...p});setModal("edit");}} style={{ fontSize:12, padding:"5px 12px" }}>Sửa</button>
                     <button className="btn-danger" onClick={()=>setDelTarget({id:p.ProductID,name:`${p.ProductID} — ${p.ProductName}`})} style={{ fontSize:12, padding:"5px 12px" }}>Xóa</button>
                   </div>
@@ -650,6 +653,7 @@ const Products = () => {
           })}
         </div>
       )}
+      {trackTarget && <TrackingModal product={trackTarget} onClose={()=>setTrackTarget(null)} onSaved={()=>{setTrackTarget(null);load();}} />}
       {modal && (
         <Modal title={modal==="add"?"Thêm sản phẩm":"Sửa sản phẩm"} onClose={()=>setModal(null)}>
           <div style={{ display:"grid", gap:14 }}>
@@ -789,6 +793,7 @@ const Warehouses = () => {
 
 // ══ INVENTORY ════════════════════════════════════════════════════════════════
 const Inventory = () => {
+  const [showLots, setShowLots] = useState(false);
   const [data, setData]         = useState([]);
   const [products, setProducts] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
@@ -851,7 +856,8 @@ const Inventory = () => {
   const tv = useTableView(filtered, { id: r => r.InventoryID, prod: r => (products.find(p=>p.ProductID===r.ProductID)?.ProductName||r.ProductID), wh: r => (warehouses.find(w=>w.WarehouseID===r.WarehouseID)?.WarehouseName||r.WarehouseID), qty: r => Number(r.QuantityAvailable), sell: r => Number(r.AvailableToSell ?? r.QuantityAvailable) });
   return (
     <div className="fade-up">
-      <PageHeader crumb="TỒN KHO" title="Tồn kho" sub={`${data.length} bản ghi tồn kho`} action={addBtn} />
+      <PageHeader crumb="TỒN KHO" title="Tồn kho" sub={`${data.length} bản ghi tồn kho`} action={<div style={{ display:"flex", gap:8 }}><button className="btn-ghost" onClick={()=>setShowLots(true)}>Lô &amp; hạn dùng</button>{addBtn}</div>} />
+      {showLots && <LotsModal onClose={()=>setShowLots(false)} onChanged={()=>load()} />}
       <GlassCard style={{ marginBottom:16, padding:16 }}>
         <GlassInput placeholder="Tìm kiếm tồn kho..." value={search} onChange={e=>setSearch(e.target.value)} />
       </GlassCard>
@@ -1509,13 +1515,16 @@ const PurchaseOrders = () => {
       if (remaining > 0) lines[it.ProductID] = remaining;
     });
     setReceiptTarget(po);
-    setReceiptForm({ WarehouseID: po.WarehouseID || warehouses[0]?.WarehouseID || "", Notes: "", Lines: lines });
+    setReceiptForm({ WarehouseID: po.WarehouseID || warehouses[0]?.WarehouseID || "", Notes: "", Lines: lines, Lots: {} });
   };
 
   const submitReceipt = async () => {
-    const items = Object.entries(receiptForm.Lines)
-      .filter(([, q]) => String(q) !== "" && Number(q) > 0)
-      .map(([ProductID, QuantityReceived]) => ({ ProductID, QuantityReceived: parseInt(QuantityReceived, 10) }));
+    const items = Object.entries(receiptForm.Lines).map(([ProductID, q]) => {
+      const product = products.find(p => p.ProductID === ProductID);
+      if (!isTracked(product)) return { ProductID, QuantityReceived: String(q) !== "" && Number(q) > 0 ? parseInt(q, 10) : 0 };
+      const Lots = parseLots(receiptForm.Lots?.[ProductID], product.TrackingMode === "serial");
+      return { ProductID, QuantityReceived: Lots.reduce((a, l) => a + l.Quantity, 0), Lots };
+    }).filter(it => it.QuantityReceived !== 0);
     if (items.length === 0) { showToast('Nhập số lượng nhận cho ít nhất một dòng.', 'error'); return; }
     if (items.some(it => Number.isNaN(it.QuantityReceived) || it.QuantityReceived < 1)) {
       showToast('Số lượng nhận phải là số nguyên dương.', 'error'); return;
@@ -1668,6 +1677,15 @@ const PurchaseOrders = () => {
               <div style={{ display:"grid", gap:8 }}>
                 {(receiptTarget.Items||[]).map(it => {
                   const remaining = Number(it.Quantity) - Number(it.ReceivedQuantity||0);
+                  const product = products.find(p=>p.ProductID===it.ProductID);
+                  if (isTracked(product) && remaining > 0) return (
+                    <div key={it.ProductID} style={{ display:"grid", gap:6, background:"var(--surface-subtle)", border:"1px solid var(--border)", borderRadius:10, padding:"8px 12px" }}>
+                      <div style={{ fontWeight:600, fontSize:13 }}>{it.ProductName}</div>
+                      <div style={{ fontSize:11, color:"var(--muted)" }}>Còn {remaining} · {lotHint(product)}</div>
+                      <LotTextarea label={`Lô nhận ${it.ProductName}`} placeholder={lotHint(product)} value={receiptForm.Lots?.[it.ProductID] || ""}
+                        onChange={v=>setReceiptForm({...receiptForm, Lots:{...receiptForm.Lots, [it.ProductID]: v}})} />
+                    </div>
+                  );
                   return (
                     <div key={it.ProductID} style={{ display:"grid", gridTemplateColumns:"1fr 110px", gap:10, alignItems:"center", background:"var(--surface-subtle)", border:"1px solid var(--border)", borderRadius:10, padding:"8px 12px" }}>
                       <div>
@@ -1932,6 +1950,7 @@ const Returns = ({ role, userId }) => {
   const [loading, setLoading] = useState(true);
   const [receiveTarget, setReceiveTarget] = useState(null);
   const [receiveWarehouse, setReceiveWarehouse] = useState("");
+  const [receiveLots, setReceiveLots] = useState("");
 
   const load = useCallback(() => {
     setLoading(true);
@@ -1953,12 +1972,14 @@ const Returns = ({ role, userId }) => {
   const openReceive = (r) => {
     setReceiveTarget(r);
     setReceiveWarehouse(warehouses[0]?.WarehouseID || "");
+    setReceiveLots("");
   };
 
   const submitReceive = async () => {
     try {
       const res = await apiPost(`/returns/${receiveTarget.ReturnID}/receive`, {
         WarehouseID: receiveWarehouse || undefined,
+        Lots: receiveLots.trim() ? parseLots(receiveLots, false).map(l => ({ ...l, Quantity: l.Quantity || 1 })) : undefined,
       });
       showToast(`Đã nhập kho ${receiveTarget.ReturnID} tại ${res.WarehouseID}${res.NewQuantity !== undefined ? ` · tồn mới ${res.NewQuantity}` : ""}.`);
       setReceiveTarget(null); load();
@@ -2044,6 +2065,9 @@ const Returns = ({ role, userId }) => {
               <GlassSelect value={receiveWarehouse} onChange={e=>setReceiveWarehouse(e.target.value)} style={{width:"100%"}}>
                 {warehouses.map(w=><option key={w.WarehouseID} value={w.WarehouseID}>{w.WarehouseID} · {w.WarehouseName}</option>)}
               </GlassSelect>
+            </div>
+            <div><Label>LÔ / SERIAL NHẬN VỀ (chỉ hàng theo dõi)</Label>
+              <LotTextarea label="Lô nhận về" placeholder="LO001, 2 — để trống nếu đơn chỉ xuất một lô" value={receiveLots} onChange={setReceiveLots} />
             </div>
             <div style={{ fontSize:12, color:"var(--muted)" }}>Xác nhận sẽ cộng lại tồn kho và ghi sổ kho (SalesReturn).</div>
             <div style={{ display:"flex", gap:10, marginTop:4 }}>

@@ -92,7 +92,9 @@ ADMIN_ONLY = ["/api/suppliers", "/api/warehouses", "/api/customers", "/api/purch
 ADMIN_ONLY_WRITES = [("post", "/api/orders/X1/shipments"), ("patch", "/api/shipments/X1/status"),
                      ("post", "/api/orders/X1/close-short"), ("post", "/api/warehouses/W1/locations"),
                      ("patch", "/api/warehouses/W1/locations/A"), ("post", "/api/warehouses/W1/transfers"),
-                     ("get", "/api/warehouses/W1/locations")]
+                     ("get", "/api/warehouses/W1/locations"),
+                     ("patch", "/api/products/P1/tracking"), ("post", "/api/lots/write-off"),
+                     ("get", "/api/lots"), ("get", "/api/lots/trace")]
 
 
 @pytest.mark.parametrize("role", ["org_manager", "org_staff", "customer"])

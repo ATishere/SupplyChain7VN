@@ -1803,3 +1803,173 @@ def test_backfill_puts_existing_stock_in_default_and_reruns(env):
     finally:
         conn.close()
     assert _bin_drift(env) == []
+
+
+# ── 3.5: lô, hạn dùng, serial ──────────────────────────────────────────────
+def _days(n):
+    return (date.today() + timedelta(days=n)).isoformat()
+
+
+def _tracked(env, sku, mode="lot", expiry=True):
+    s2_product(env, sku)
+    adm(env, "patch", f"/api/products/{sku}/tracking", json={"Mode": mode, "HasExpiry": expiry})
+
+
+def _receive_lots(env, sku, lots, qty=None, po=None):
+    qty = sum(l.get("Quantity", 1) for l in lots) if qty is None else qty
+    po = po or s2_po(env, sku, qty)
+    return call(env, "admin", "post", f"/api/purchase-orders/{po}/receipts",
+                json={"WarehouseID": "W-S2A", "Items": [{"ProductID": sku, "QuantityReceived": qty, "Lots": lots}]})
+
+
+def _lot(code, qty, days=None):
+    return {"Code": code, "Quantity": qty, **({"ExpiryDate": _days(days)} if days is not None else {})}
+
+
+def _lots(env, sku):
+    """{mã lô: số lượng còn} của một sản phẩm."""
+    return {r["LotCode"]: r["Quantity"] for r in adm(env, "get", f"/api/lots?ProductID={sku}")}
+
+
+def _expire(env, sku, code):
+    conn = env["get_connection"]()
+    cur = conn.cursor()
+    cur.execute("UPDATE lot l JOIN product p ON p.id=l.product_id SET l.expiry_date=%s WHERE p.sku=%s AND l.code=%s",
+                (_days(-1), sku, code))
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+def _ship_all(env, sku, qty):
+    order = s2_order(env, sku, qty)
+    assert status(env, order, "Accepted").status_code == 200
+    shipment = _plan(env, order, qty).get_json()["ShipmentID"]
+    _dispatch(env, shipment)
+    return order
+
+
+def _no_untracked_detail(env):
+    return sql(env, "SELECT d.* FROM stock_detail d JOIN product p ON p.id=d.product_id "
+                    "WHERE p.tracking_mode<>'none' AND d.lot_id=0") == [] and _bin_drift(env) == []
+
+
+def test_tracking_can_only_change_without_stock(env):
+    s2_product(env, "LOT-A", stock=3)
+    change = lambda **body: call(env, "admin", "patch", "/api/products/LOT-A/tracking", json=body)
+    assert change(Mode="lot").status_code == 409
+    assert change(Mode="batch").status_code == 400
+    s2_product(env, "LOT-B")
+    assert call(env, "admin", "patch", "/api/products/LOT-B/tracking", json={"Mode": "lot"}).status_code == 200
+    listed = next(p for p in adm(env, "get", "/api/products") if p["ProductID"] == "LOT-B")
+    assert listed["TrackingMode"] == "lot" and listed["HasExpiry"] is False
+    assert call(env, "admin", "post", "/api/inventory",
+                json={"ProductID": "LOT-B", "WarehouseID": "W-S2A", "QuantityAvailable": 1}).status_code == 409
+
+
+def test_receipt_of_tracked_goods_needs_valid_lots(env):
+    _tracked(env, "LOT-C")
+    po = s2_po(env, "LOT-C", 10)
+    bare = call(env, "admin", "post", f"/api/purchase-orders/{po}/receipts", json={"WarehouseID": "W-S2A"})
+    assert bare.status_code == 400
+    for lots in ([_lot("L1", 10)], [_lot("L1", 10, -1)], [_lot("L1", 4, 30)], [_lot("", 10, 30)],
+                 [_lot("L1", 5, 30), _lot("L1", 5, 30)]):
+        assert _receive_lots(env, "LOT-C", lots, qty=10, po=po).status_code == 400, lots
+    assert balance(env, "LOT-C") == (0, 0)
+    r = _receive_lots(env, "LOT-C", [_lot("L1", 4, 30), _lot("L2", 6, 60)], po=po)
+    assert r.status_code == 201, r.get_json()
+    assert _lots(env, "LOT-C") == {"L1": 4, "L2": 6}
+    assert _receive_lots(env, "LOT-C", [_lot("L1", 1, 90)]).status_code == 409      # cùng mã, khác hạn
+    assert _no_untracked_detail(env)
+
+
+def test_serial_numbers_are_unique_single_units(env):
+    _tracked(env, "SER-A", mode="serial", expiry=False)
+    assert _receive_lots(env, "SER-A", [_lot("SN1", 2)]).status_code == 400
+    assert _receive_lots(env, "SER-A", [{"Code": "SN1"}, {"Code": "SN2"}]).status_code == 201
+    assert _receive_lots(env, "SER-A", [{"Code": "SN1"}]).status_code == 409
+    order = _ship_all(env, "SER-A", 1)
+    assert _lots(env, "SER-A") == {"SN2": 1}
+    assert _receive_lots(env, "SER-A", [{"Code": "SN1"}]).status_code == 409         # đã bán vẫn không nhập mới
+    trace = adm(env, "get", "/api/lots/trace?ProductID=SER-A&LotCode=SN1")
+    assert [t["Quantity"] for t in trace] == [1, -1] and trace[-1]["OrderID"] == order
+    assert _no_untracked_detail(env)
+
+
+def test_issue_takes_earliest_expiry_and_never_expired(env):
+    _tracked(env, "LOT-D")
+    _receive_lots(env, "LOT-D", [_lot("LATE", 5, 90), _lot("SOON", 3, 10), _lot("DEAD", 4, 20)])
+    _expire(env, "LOT-D", "DEAD")
+    assert adm(env, "get", "/api/atp?product_id=LOT-D&quantity=9")["AvailableNow"] == 8
+    too_many = s2_order(env, "LOT-D", 9)
+    assert status(env, too_many, "Accepted").status_code == 409                      # 4 hết hạn không tính
+    _ship_all(env, "LOT-D", 4)
+    assert _lots(env, "LOT-D") == {"LATE": 4, "DEAD": 4}
+    assert _no_untracked_detail(env)
+
+
+def test_expiry_after_reservation_blocks_dispatch(env):
+    _tracked(env, "LOT-E")
+    _receive_lots(env, "LOT-E", [_lot("X", 2, 5)])
+    order = s2_order(env, "LOT-E", 2)
+    assert status(env, order, "Accepted").status_code == 200
+    shipment = _plan(env, order, 2).get_json()["ShipmentID"]
+    _expire(env, "LOT-E", "X")
+    assert _move(env, shipment, "Picking").status_code == 200
+    assert _move(env, shipment, "Packed").status_code == 200
+    assert _move(env, shipment, "Dispatched").status_code == 409
+    assert balance(env, "LOT-E") == (2, 2) and _no_untracked_detail(env)
+
+
+def test_adjustments_and_write_off_of_tracked_goods(env):
+    _tracked(env, "LOT-F")
+    _receive_lots(env, "LOT-F", [_lot("A", 3, 10), _lot("B", 5, 40)])
+    row = next(r for r in adm(env, "get", "/api/inventory") if r["ProductID"] == "LOT-F")
+    put = lambda qty: call(env, "admin", "put", f"/api/inventory/{row['InventoryID']}",
+                           json={"ProductID": "LOT-F", "WarehouseID": "W-S2A", "QuantityAvailable": qty})
+    assert put(9).status_code == 409 and balance(env, "LOT-F") == (8, 0)
+    off = lambda **body: call(env, "admin", "post", "/api/lots/write-off",
+                              json={"ProductID": "LOT-F", "WarehouseID": "W-S2A", "LotCode": "B", "Quantity": 2,
+                                    "Reason": "vỡ", **body})
+    assert off(Reason="").status_code == 400
+    assert off(Quantity=6).status_code == 409
+    assert off().status_code == 201
+    assert _lots(env, "LOT-F") == {"A": 3, "B": 3}
+    assert put(4).status_code == 200 and _lots(env, "LOT-F") == {"A": 1, "B": 3}
+    assert _no_untracked_detail(env)
+
+
+def test_transfer_of_tracked_goods_names_the_lot(env):
+    _tracked(env, "LOT-G")
+    _receive_lots(env, "LOT-G", [_lot("A", 3, 10), _lot("B", 5, 40)])
+    _location(env, "G-01")
+    move = lambda key, **extra: call(env, "admin", "post", "/api/warehouses/W-S2A/transfers", json={
+        "ProductID": "LOT-G", "FromLocation": "DEFAULT", "ToLocation": "G-01", "Quantity": 2, "RequestKey": key, **extra})
+    assert move("k-g1").status_code == 400
+    assert move("k-g2", LotCode="B").status_code == 201
+    assert move("k-g2", LotCode="A").status_code == 409
+    stock = {(l["Code"], s["LotCode"]): s["Quantity"] for l in adm(env, "get", "/api/warehouses/W-S2A/locations")
+             for s in l["Stock"] if s["ProductID"] == "LOT-G"}
+    assert stock == {("DEFAULT", "A"): 3, ("DEFAULT", "B"): 3, ("G-01", "B"): 2}
+    assert _no_untracked_detail(env)
+
+
+def test_return_goes_back_to_the_issued_lot(env):
+    _tracked(env, "LOT-H")
+    _receive_lots(env, "LOT-H", [_lot("A", 2, 10), _lot("B", 2, 40)])
+    order = _ship_all(env, "LOT-H", 3)                       # A:2, B:1
+    boss = lambda rid: adm_boss(env, rid)
+    r = adm(env, "post", "/api/returns", json={"OriginalOrderID": order, "Quantity": 1, "Reason": "lỗi"})
+    rid = r["ReturnID"]
+    boss(rid)
+    receive = lambda **body: call(env, "admin", "post", f"/api/returns/{rid}/receive", json=body)
+    assert receive().status_code == 409                      # chưa biết trả lô nào
+    assert receive(Lots=[{"Code": "KHAC", "Quantity": 1}]).status_code == 409
+    assert receive(Lots=[{"Code": "A", "Quantity": 1}]).status_code == 200
+    assert _lots(env, "LOT-H") == {"A": 1, "B": 1}
+    assert _no_untracked_detail(env)
+
+
+def adm_boss(env, rid):
+    r = call(env, "boss", "patch", f"/api/returns/{rid}/status", json={"Status": "Approved"})
+    assert r.status_code == 200, r.get_json()

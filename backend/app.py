@@ -190,6 +190,11 @@ def handle_mysql_error(e):
     # Never leak table names, query fragments or column names to client
     return jsonify({'error': 'Database operation failed', 'code': 500}), 500
 
+@app.errorhandler(bins.BinError)
+def handle_bin_error(e):
+    return jsonify({'error': str(e), 'code': 409}), 409
+
+
 @app.errorhandler(IntegrityError)
 def handle_integrity_error(e):
     """Xóa/sửa bản ghi đang được chứng từ khác tham chiếu => 409 rõ ràng, không phải 500."""
@@ -383,10 +388,16 @@ def _valid_scalar(value):
     return False
 
 
+def _flat_objects(value):
+    return value is None or (isinstance(value, list) and all(
+        isinstance(e, dict) and all(_valid_scalar(v) for v in e.values()) for e in value))
+
+
 @app.before_request
 def validate_json_body():
     """Chặn sớm dạng dữ liệu gây 500: thân không phải object, trường lồng nhau, số vô lý.
-    Danh sách chỉ được phép ở `Items` (object phẳng) và `Suppliers` (chuỗi)."""
+    Danh sách chỉ được phép ở `Items` (object phẳng, riêng `Lots` là danh sách object phẳng),
+    `Lots` và `Suppliers` (chuỗi)."""
     if request.method not in ('POST', 'PUT', 'PATCH') or not request.path.startswith('/api/'):
         return None
     body = request.get_json(silent=True)
@@ -398,7 +409,11 @@ def validate_json_body():
     for key, value in body.items():
         if key == 'Items' and value is not None:
             if not isinstance(value, list) or not all(
-                    isinstance(e, dict) and all(_valid_scalar(v) for v in e.values()) for e in value):
+                    isinstance(e, dict) and all(_flat_objects(v) if k == 'Lots' else _valid_scalar(v)
+                                                for k, v in e.items()) for e in value):
+                return bad
+        elif key == 'Lots' and value is not None:
+            if not _flat_objects(value):
                 return bad
         elif key == 'Suppliers' and isinstance(value, list):
             if not all(isinstance(e, str) and _valid_scalar(e) for e in value):
@@ -627,7 +642,7 @@ def find_org_customer_id(cursor, organization_id):
 
 # ── Sổ kho ─────────────────────────────────────────────────────────────────
 def stock_change(cursor, product_id, warehouse_id, delta, movement_type, ref_type=None,
-                 ref_id=None, note=None, user_id=None):
+                 ref_id=None, note=None, user_id=None, lots=None):
     """Đổi tồn (id nội bộ) + ghi sổ kho trong cùng một bước. Khóa dòng số dư (SELECT ... FOR
     UPDATE), tạo mới nếu chưa có khi nhập. Ném ValueError nếu tồn sẽ âm hoặc thấp hơn phần
     đã giữ chỗ. Trả về dict(BalanceID, OldQuantity, NewQuantity, MovementID)."""
@@ -662,7 +677,7 @@ def stock_change(cursor, product_id, warehouse_id, delta, movement_type, ref_typ
     """, (movement_type, warehouse_id, product_id, delta, after, ref_type, ref_id,
           (str(note)[:255] if note else None), user_id))
     movement_id = cursor.lastrowid
-    bins.apply(cursor, warehouse_id, product_id, delta, movement_id)
+    bins.apply(cursor, warehouse_id, product_id, delta, movement_id, movement_type, lots)
     return {'BalanceID': balance_id, 'OldQuantity': before, 'NewQuantity': after,
             'MovementID': movement_id}
 
@@ -2124,7 +2139,8 @@ PRODUCT_SELECT = """
              WHERE sp.product_id = p.id AND sp.is_preferred = 1 LIMIT 1) AS SupplierID,
            (SELECT sp.unit_cost FROM supplier_product sp
              WHERE sp.product_id = p.id AND sp.is_preferred = 1 LIMIT 1) AS UnitCost,
-           u.code AS Unit, p.origin_country AS Origin
+           u.code AS Unit, p.origin_country AS Origin,
+           p.tracking_mode AS TrackingMode, p.has_expiry AS HasExpiry
     FROM product p
     LEFT JOIN product_category pc ON pc.id = p.category_id
     JOIN unit_of_measure u ON u.id = p.uom_id
@@ -2168,6 +2184,8 @@ def get_products():
     cursor.execute(PRODUCT_SELECT + " ORDER BY p.sku")
     data = cursor.fetchall()
     cursor.close(); conn.close()
+    for row in data:
+        row['HasExpiry'] = bool(row.get('HasExpiry'))
     if get_jwt().get('role') != 'admin':       # K13: khách không thấy nhà cung cấp, giá vốn
         for row in data:
             row.pop('SupplierID', None)
@@ -2463,10 +2481,14 @@ def get_inventory():
     else:       # K13: khách chỉ thấy tổng khả dụng theo sản phẩm, không thấy từng kho
         cursor.execute("""
             SELECT p.sku AS ProductID,
-                   CAST(SUM(GREATEST(b.on_hand - b.reserved, 0)) AS SIGNED) AS QuantityAvailable
+                   CAST(SUM(GREATEST(b.on_hand - b.reserved - COALESCE(x.quantity, 0), 0)) AS SIGNED) AS QuantityAvailable
             FROM stock_balance b JOIN product p ON p.id = b.product_id
+            LEFT JOIN (SELECT d.warehouse_id, d.product_id, SUM(d.quantity) AS quantity
+                       FROM stock_detail d JOIN lot t ON t.id = d.lot_id WHERE t.expiry_date < %s
+                       GROUP BY d.warehouse_id, d.product_id) x
+                   ON x.warehouse_id = b.warehouse_id AND x.product_id = b.product_id
             WHERE p.deleted_at IS NULL GROUP BY p.sku ORDER BY p.sku
-        """)
+        """, (date.today(),))
     data = cursor.fetchall()
     cursor.close(); conn.close()
     return jsonify(json_safe(data))
@@ -3288,8 +3310,12 @@ def reverse_issue_for_order(cursor, order_pk, order_code, user_id):
         HAVING -SUM(m.quantity_delta) > 0
     """, (order_pk,))
     for line in cursor.fetchall():
+        lots = None
+        if bins.tracking_mode(cursor, line['product_id']) != 'none':
+            lots = [(r['lot_id'], int(r['quantity'])) for r in bins.issued_lots(cursor, order_pk, line['product_id'])
+                    if r['warehouse_id'] == line['warehouse_id'] and r['quantity'] > 0] or None
         stock_change(cursor, line['product_id'], line['warehouse_id'], int(line['qty']), 'IssueReversal',
-                     'SalesOrder', order_pk, f'Hoàn kho do hủy đơn {order_code}', user_id)
+                     'SalesOrder', order_pk, f'Hoàn kho do hủy đơn {order_code}', user_id, lots=lots)
     cursor.execute("UPDATE sales_invoice SET status='Cancelled' WHERE order_id=%s AND status='Issued'", (order_pk,))
 
 
@@ -3978,6 +4004,70 @@ def get_purchase_order_receipts(poid):
     return jsonify(json_safe(receipts))
 
 
+LOT_CODE = re.compile(r'^[A-Za-z0-9._\-/]{1,64}$')
+
+
+def receipt_lots(cursor, line, raw, total):
+    """Kiểm tra Lots của một dòng nhận, tạo lô và trả về [[lot_id, số lượng]]."""
+    sku, serial = line['sku'], line['tracking_mode'] == 'serial'
+    if not isinstance(raw, list) or not raw:
+        raise ApiError(f'Sản phẩm {sku} cần khai Lots (mã lô/serial)', 400)
+    parsed, seen = [], set()
+    for entry in raw:
+        entry = entry if isinstance(entry, dict) else {}
+        code = str(entry.get('Code') or '').strip()
+        if not LOT_CODE.match(code) or code.upper() in seen:
+            raise ApiError(f'{sku}: mã lô/serial thiếu, sai định dạng hoặc bị lặp', 400)
+        seen.add(code.upper())
+        try:
+            quantity = parse_int(entry.get('Quantity', 1 if serial else None))
+        except (TypeError, ValueError):
+            raise ApiError(f'{sku}: số lượng của {code} không hợp lệ', 400)
+        if quantity < 1 or (serial and quantity != 1):
+            raise ApiError(f'{sku}: ' + ('mỗi serial là đúng 1 đơn vị' if serial else 'số lượng lô phải > 0'), 400)
+        expiry = None
+        if line['has_expiry']:
+            try:
+                expiry = date.fromisoformat(str(entry.get('ExpiryDate') or ''))
+            except ValueError:
+                raise ApiError(f'{sku}: cần ExpiryDate (YYYY-MM-DD) cho {code}', 400)
+            if expiry < date.today():
+                raise ApiError(f'{sku}: {code} đã hết hạn, không nhận', 400)
+        parsed.append((code, quantity, expiry))
+    if sum(q for _, q, _ in parsed) != total:
+        raise ApiError(f'{sku}: tổng theo lô phải bằng số lượng nhận ({total})', 400)
+
+    lots = []
+    for code, quantity, expiry in parsed:
+        cursor.execute("SELECT id, expiry_date FROM lot WHERE product_id=%s AND code=%s FOR UPDATE",
+                       (line['product_id'], code))
+        found = cursor.fetchone()
+        if found and serial:
+            raise ApiError(f'{sku}: serial {code} đã tồn tại', 409)
+        if found and found['expiry_date'] != expiry:
+            raise ApiError(f'{sku}: lô {code} đã có với hạn dùng khác', 409)
+        lot_id = found['id'] if found else None
+        if not found:
+            cursor.execute("INSERT INTO lot (product_id, code, expiry_date) VALUES (%s, %s, %s)",
+                           (line['product_id'], code, expiry))
+            lot_id = cursor.lastrowid
+        lots.append([lot_id, quantity])
+    return lots
+
+
+def pop_lots(queue, quantity):
+    """Cắt `quantity` đơn vị khỏi hàng đợi lô (một sản phẩm có thể nằm trên nhiều dòng PO)."""
+    taken = []
+    while quantity:
+        part = min(quantity, queue[0][1])
+        taken.append((queue[0][0], part))
+        queue[0][1] -= part
+        quantity -= part
+        if not queue[0][1]:
+            queue.pop(0)
+    return taken
+
+
 def post_goods_receipt(cursor, po, requested_warehouse, receive_lines, note, user_id):
     """Ghi một phiếu nhận hàng (GRN) cho PO đã khóa: tạo dòng nhận gắn đúng DÒNG PO, nhập kho qua sổ kho
     và cập nhật trạng thái PO. `receive_lines` = None => nhận hết phần còn lại.
@@ -3988,7 +4078,7 @@ def post_goods_receipt(cursor, po, requested_warehouse, receive_lines, note, use
         raise ApiError(f'Không thể nhận hàng cho đơn ở trạng thái {po["status"]}', 409)
 
     cursor.execute("""
-        SELECT i.id, i.line_no, i.product_id, p.sku, r.outstanding_qty
+        SELECT i.id, i.line_no, i.product_id, p.sku, p.tracking_mode, p.has_expiry, r.outstanding_qty
         FROM purchase_order_item i
         JOIN v_po_item_received r ON r.po_item_id = i.id
         JOIN product p ON p.id = i.product_id
@@ -4001,7 +4091,10 @@ def post_goods_receipt(cursor, po, requested_warehouse, receive_lines, note, use
     if not open_lines:
         raise ApiError('Đơn mua đã nhận đủ hàng', 409)
 
+    lot_entries = {}                      # sku -> (dòng PO, Lots đã gửi, tổng số nhận)
     if receive_lines is None:
+        if any(l.get('tracking_mode', 'none') != 'none' for l in open_lines):
+            raise ApiError('Đơn có hàng theo dõi lô/serial: hãy nhận từng dòng và khai Lots', 400)
         allocations = [(l, int(l['outstanding_qty'])) for l in open_lines]
     else:
         remaining_by_sku = {}
@@ -4025,6 +4118,11 @@ def post_goods_receipt(cursor, po, requested_warehouse, receive_lines, note, use
                 raise ApiError(f'QuantityReceived không hợp lệ ở dòng {idx}', 400)
             if qty < 1 or qty > remaining_by_sku[sku]:
                 raise ApiError(f'Số lượng nhận của {sku} phải trong khoảng 1-{remaining_by_sku[sku]}', 400)
+            line = next(l for l in open_lines if l['sku'] == sku)
+            if line.get('tracking_mode', 'none') != 'none':
+                lot_entries[sku] = (line, entry.get('Lots'), qty)
+            elif entry.get('Lots'):
+                raise ApiError(f'Sản phẩm {sku} không theo dõi lô', 400)
             for l in open_lines:           # phân bổ lần lượt vào các dòng PO của sản phẩm
                 if l['sku'] != sku or qty == 0:
                     continue
@@ -4052,6 +4150,7 @@ def post_goods_receipt(cursor, po, requested_warehouse, receive_lines, note, use
     if not wrow:
         raise ApiError('Kho nhận hàng không tồn tại', 400)
 
+    lot_queues = {sku: receipt_lots(cursor, *entry) for sku, entry in lot_entries.items()}
     grn_code = next_code(cursor, 'GRN', 'GRN')
     cursor.execute("""
         INSERT INTO goods_receipt (code, po_id, warehouse_id, received_by_user_id, note, status)
@@ -4064,7 +4163,8 @@ def post_goods_receipt(cursor, po, requested_warehouse, receive_lines, note, use
             INSERT INTO goods_receipt_item (grn_id, po_id, po_item_id, quantity) VALUES (%s, %s, %s, %s)
         """, (grn_pk, po['id'], line['id'], qty))
         res = stock_change(cursor, line['product_id'], warehouse_pk, qty, 'GoodsReceipt', 'GoodsReceipt',
-                           grn_pk, f'Nhận hàng theo GRN {grn_code} cho PO {po["code"]}', user_id)
+                           grn_pk, f'Nhận hàng theo GRN {grn_code} cho PO {po["code"]}', user_id,
+                           lots=pop_lots(lot_queues[line['sku']], qty) if line['sku'] in lot_queues else None)
         results.append({'ProductID': line['sku'], 'QuantityReceived': qty,
                         'InventoryID': str(res['BalanceID']),
                         'OldQuantity': res['OldQuantity'], 'NewQuantity': res['NewQuantity'],
@@ -5701,14 +5801,16 @@ def get_locations(wid):
         """, (warehouse_pk,))
         locations = cursor.fetchall()
         cursor.execute("""
-            SELECT d.location_id, p.sku, p.name, d.quantity FROM stock_detail d JOIN product p ON p.id = d.product_id
-            WHERE d.warehouse_id=%s ORDER BY p.sku
+            SELECT d.location_id, p.sku, p.name, d.quantity, t.code AS lot, t.expiry_date
+            FROM stock_detail d JOIN product p ON p.id = d.product_id LEFT JOIN lot t ON t.id = d.lot_id
+            WHERE d.warehouse_id=%s ORDER BY p.sku, t.expiry_date, t.code
         """, (warehouse_pk,))
         stock = cursor.fetchall()
         return jsonify([{
             'Code': l['code'], 'Zone': l['zone'], 'Aisle': l['aisle'], 'Rack': l['rack'], 'Shelf': l['shelf'],
             'Status': l['status'],
-            'Stock': [{'ProductID': s['sku'], 'ProductName': s['name'], 'Quantity': int(s['quantity'])}
+            'Stock': [{'ProductID': s['sku'], 'ProductName': s['name'], 'Quantity': int(s['quantity']),
+                       'LotCode': s['lot'], 'ExpiryDate': s['expiry_date'].isoformat() if s['expiry_date'] else None}
                       for s in stock if s['location_id'] == l['id']],
         } for l in locations])
     return admin_transaction(work)
@@ -5769,7 +5871,7 @@ def update_location(wid, code):
 def create_bin_transfer(wid):
     """Chuyển hàng giữa hai vị trí trong cùng kho: tổng tồn và phần giữ không đổi."""
     def work(cursor):
-        data = rfq_body({'ProductID', 'FromLocation', 'ToLocation', 'Quantity', 'RequestKey', 'Note'})
+        data = rfq_body({'ProductID', 'FromLocation', 'ToLocation', 'Quantity', 'RequestKey', 'Note', 'LotCode'})
         warehouse_pk = live_warehouse(cursor, wid)
         key = str(data.get('RequestKey') or '').strip()
         if not key or len(key) > 64:
@@ -5787,31 +5889,34 @@ def create_bin_transfer(wid):
         target = location_row(cursor, warehouse_pk, data.get('ToLocation'))
         if source['id'] == target['id']:
             raise ApiError('Vị trí nguồn và đích phải khác nhau', 400)
+        lot_pk = bins.NO_LOT
+        if bins.tracking_mode(cursor, product_pk) != 'none':
+            lot_pk = lot_of(cursor, product_pk, data.get('LotCode'))['id']
 
         # Khóa số dư trước: mọi thay đổi chi tiết của (kho, sản phẩm) đều xếp hàng ở đây.
         cursor.execute("SELECT on_hand FROM stock_balance WHERE warehouse_id=%s AND product_id=%s FOR UPDATE",
                        (warehouse_pk, product_pk))
         balance_row = cursor.fetchone()
-        cursor.execute("SELECT id, warehouse_id, product_id, from_location_id, to_location_id, quantity "
+        cursor.execute("SELECT id, warehouse_id, product_id, from_location_id, to_location_id, quantity, lot_id "
                        "FROM bin_transfer WHERE request_key=%s FOR UPDATE", (key,))
         done = cursor.fetchone()
         wanted = (warehouse_pk, product_pk, source['id'], target['id'], quantity)
         if done:
             if wanted != tuple(done[c] for c in ('warehouse_id', 'product_id', 'from_location_id',
-                                                  'to_location_id', 'quantity')):
+                                                  'to_location_id', 'quantity')) or done['lot_id'] != lot_pk:
                 raise ApiError('RequestKey đã dùng cho một lần chuyển khác', 409)
             return jsonify({'message': 'Đã chuyển trước đó', 'TransferID': done['id']})
         if target['status'] != 'Active':
             raise ApiError('Vị trí đích đã tắt', 409)
-        here = bins.held_at(cursor, warehouse_pk, product_pk, source['id'])
+        here = bins.held_at(cursor, warehouse_pk, product_pk, source['id'], lot_pk)
         if not balance_row or quantity > here:
             raise ApiError(f'Vị trí {source["code"]} chỉ còn {here}', 409)
 
         user_id = user_id_by_username(cursor, current_identity())
         note = str(data.get('Note') or '').strip()[:255] or None
         cursor.execute("INSERT INTO bin_transfer (request_key, warehouse_id, product_id, from_location_id, "
-                       "to_location_id, quantity, note, created_by_user_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                       (key, *wanted, note, user_id))
+                       "to_location_id, quantity, note, created_by_user_id, lot_id) "
+                       "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)", (key, *wanted, note, user_id, lot_pk))
         transfer_pk = cursor.lastrowid
         on_hand = int(balance_row['on_hand'])
         label = f'{source["code"]} -> {target["code"]}'
@@ -5823,9 +5928,9 @@ def create_bin_transfer(wid):
             """, (warehouse_pk, product_pk, delta, after, transfer_pk, label, user_id))
             movement_pk = cursor.lastrowid
             if delta < 0:
-                bins.take(cursor, warehouse_pk, product_pk, source['id'], quantity, movement_pk)
+                bins.take(cursor, warehouse_pk, product_pk, source['id'], quantity, movement_pk, lot_pk)
             else:
-                bins.put(cursor, warehouse_pk, product_pk, target['id'], quantity, movement_pk)
+                bins.put(cursor, warehouse_pk, product_pk, target['id'], quantity, movement_pk, lot_pk)
         audit(cursor, 'BIN_TRANSFER', entity_type='warehouse', entity_id=str(wid)[:40],
               detail=f'Product={data.get("ProductID")} Qty={quantity} {label}')
         return jsonify({'message': 'Đã chuyển vị trí', 'TransferID': transfer_pk}), 201
@@ -5835,6 +5940,130 @@ def create_bin_transfer(wid):
         if e.errno != errorcode.ER_DUP_ENTRY:
             raise
         return jsonify({'error': 'RequestKey đã dùng cho một lần chuyển khác', 'code': 409}), 409
+
+
+def lot_of(cursor, product_pk, code):
+    code = str(code or '').strip()
+    if not code:
+        raise ApiError('Sản phẩm theo dõi lô/serial: cần chọn LotCode', 400)
+    cursor.execute("SELECT id, code FROM lot WHERE product_id=%s AND code=%s", (product_pk, code))
+    row = cursor.fetchone()
+    if not row:
+        raise ApiError(f'Không tìm thấy lô {code}', 404)
+    return row
+
+
+@app.route('/api/products/<pid>/tracking', methods=['PATCH'])
+@limiter.limit("20 per minute")
+def set_product_tracking(pid):
+    """Bật/tắt theo dõi lô, serial. Chỉ đổi khi không còn tồn để không có hàng "không rõ lô"."""
+    def work(cursor):
+        data = rfq_body({'Mode', 'HasExpiry'})
+        mode = str(data.get('Mode') or '')
+        if mode not in ('none', 'lot', 'serial'):
+            raise ApiError('Mode phải là none, lot hoặc serial', 400)
+        has_expiry = 1 if mode != 'none' and data.get('HasExpiry') is True else 0
+        product_pk = id_of(cursor, 'product', pid)
+        if not product_pk:
+            raise ApiError('Không tìm thấy sản phẩm', 404)
+        supply.lock_products(cursor, [product_pk])
+        cursor.execute("SELECT on_hand FROM stock_balance WHERE product_id=%s FOR UPDATE", (product_pk,))
+        if any(int(r['on_hand']) for r in cursor.fetchall()):
+            raise ApiError('Chỉ đổi cách theo dõi khi sản phẩm không còn tồn kho', 409)
+        cursor.execute("UPDATE product SET tracking_mode=%s, has_expiry=%s WHERE id=%s", (mode, has_expiry, product_pk))
+        audit(cursor, 'PRODUCT_TRACKING', entity_type='product', entity_id=str(pid)[:40],
+              detail=f'Mode={mode} HasExpiry={has_expiry}')
+        return jsonify({'message': 'Đã đổi cách theo dõi', 'TrackingMode': mode, 'HasExpiry': bool(has_expiry)})
+    return admin_transaction(work)
+
+
+@app.route('/api/lots', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_lots():
+    """Tồn theo lô/serial, hạn gần nhất trước. Status: Expired / Expiring (30 ngày) / OK."""
+    def work(cursor):
+        sku = str(request.args.get('ProductID') or '').strip()
+        cursor.execute("""
+            SELECT p.sku AS ProductID, p.name AS ProductName, p.tracking_mode AS TrackingMode, t.code AS LotCode,
+                   t.expiry_date, w.code AS WarehouseID, SUM(d.quantity) AS Quantity
+            FROM stock_detail d JOIN lot t ON t.id = d.lot_id JOIN product p ON p.id = d.product_id
+            JOIN warehouse w ON w.id = d.warehouse_id
+            WHERE (%s = '' OR p.sku = %s)
+            GROUP BY p.sku, p.name, p.tracking_mode, t.code, t.expiry_date, w.code
+            ORDER BY t.expiry_date IS NULL, t.expiry_date, p.sku, t.code, w.code
+        """, (sku, sku))
+        today = date.today()
+        rows = cursor.fetchall()
+        for row in rows:
+            expiry = row.pop('expiry_date')
+            row['ExpiryDate'] = expiry.isoformat() if expiry else None
+            row['Quantity'] = int(row['Quantity'])
+            row['Status'] = ('OK' if not expiry or expiry > today + timedelta(days=30)
+                             else 'Expired' if expiry < today else 'Expiring')
+        return jsonify(rows)
+    return admin_transaction(work)
+
+
+@app.route('/api/lots/trace', methods=['GET'])
+@limiter.limit("60 per minute")
+def trace_lot():
+    """Lịch sử một lô/serial: vào từ phiếu nào, ra cho đơn nào (bỏ qua chuyển vị trí)."""
+    def work(cursor):
+        product_pk = id_of(cursor, 'product', str(request.args.get('ProductID') or '').strip())
+        if not product_pk:
+            raise ApiError('Sản phẩm không tồn tại', 404)
+        lot = lot_of(cursor, product_pk, request.args.get('LotCode'))
+        cursor.execute(f"""
+            SELECT m.id, m.movement_type AS Type, {MOVEMENT_REF_CODE} AS Reference, so.code AS OrderID,
+                   w.code AS WarehouseID, bm.quantity_delta AS Quantity, m.created_at AS At
+            {MOVEMENT_FROM}
+            JOIN bin_movement bm ON bm.movement_id = m.id
+            LEFT JOIN sales_return sr ON m.reference_type = 'SalesReturn' AND sr.id = m.reference_id
+            LEFT JOIN sales_order so ON so.id = COALESCE(rs.order_id, sr.order_id,
+                      CASE WHEN m.reference_type = 'SalesOrder' THEN m.reference_id END)
+            WHERE bm.lot_id=%s AND m.movement_type <> 'BinTransfer' ORDER BY m.id
+        """, (lot['id'],))
+        moves = {}
+        for row in cursor.fetchall():
+            entry = moves.get(row['id'])
+            if entry:
+                entry['Quantity'] += int(row['Quantity'])
+            else:
+                moves[row.pop('id')] = {**row, 'Quantity': int(row['Quantity'])}
+        return jsonify(json_safe(list(moves.values())))
+    return admin_transaction(work)
+
+
+@app.route('/api/lots/write-off', methods=['POST'])
+@limiter.limit("20 per minute")
+def write_off_lot():
+    """Hủy hàng theo đúng lô/serial (hết hạn, hỏng, mất): ghi ManualAdjustment âm."""
+    def work(cursor):
+        data = rfq_body({'ProductID', 'WarehouseID', 'LotCode', 'Quantity', 'Reason'})
+        warehouse_pk = live_warehouse(cursor, str(data.get('WarehouseID') or ''))
+        product_pk = id_of(cursor, 'product', str(data.get('ProductID') or '').strip())
+        if not product_pk:
+            raise ApiError('Sản phẩm không tồn tại', 404)
+        reason = required_reason(data)
+        try:
+            quantity = parse_int(data.get('Quantity'))
+        except (TypeError, ValueError):
+            raise ApiError('Quantity không hợp lệ', 400)
+        if quantity < 1:
+            raise ApiError('Quantity phải lớn hơn 0', 400)
+        supply.lock_products(cursor, [product_pk])
+        lot = lot_of(cursor, product_pk, data.get('LotCode'))
+        user_id = user_id_by_username(cursor, current_identity())
+        try:
+            result = stock_change(cursor, product_pk, warehouse_pk, -quantity, 'ManualAdjustment',
+                                  note=f'Hủy lô {lot["code"]}: {reason}', user_id=user_id, lots=[(lot['id'], quantity)])
+        except ValueError as e:
+            raise ApiError(str(e), 409)
+        supply.recompute(cursor, [product_pk], f'Hủy hàng lô {lot["code"]}', user_id)
+        audit(cursor, 'LOT_WRITE_OFF', entity_type='product', entity_id=str(data.get('ProductID'))[:40],
+              detail=f'Lot={lot["code"]} Qty={quantity} Reason={reason}')
+        return jsonify({'message': 'Đã hủy hàng', 'AdjustmentID': result['MovementID']}), 201
+    return admin_transaction(work)
 
 
 def promise_view(cursor, order, oid, detailed):
@@ -6256,13 +6485,54 @@ def update_return_status(rid):
         if conn:
             conn.close()
 
+def return_lots(cursor, ret, raw):
+    """Lô nhận về của hàng trả (None nếu sản phẩm không theo dõi). Chỉ tự suy ra khi không thể nhầm."""
+    cursor.execute("SELECT sku, tracking_mode, has_expiry FROM product WHERE id=%s", (ret['product_id'],))
+    product = cursor.fetchone()
+    if not product or product.get('tracking_mode', 'none') == 'none':
+        if raw:
+            raise ApiError('Sản phẩm không theo dõi lô', 400)
+        return None
+    quantity = int(ret['quantity'])
+    issued = {}
+    for r in bins.issued_lots(cursor, ret['order_id'], ret['product_id']):
+        code = r['code'].upper()
+        issued[code] = (r['lot_id'], issued.get(code, (None, 0))[1] + int(r['quantity']))
+    issued = {code: v for code, v in issued.items() if v[1] > 0}
+    if not raw:
+        total = sum(q for _, q in issued.values())
+        if len(issued) == 1 and quantity <= total:
+            return [(next(iter(issued.values()))[0], quantity)]
+        if issued and total == quantity:
+            return list(issued.values())
+        listed = ', '.join(f'{c} ({q})' for c, (_, q) in issued.items()) or 'không có ghi nhận'
+        raise ApiError(f'Cần chọn lô của hàng trả (Lots). Đã xuất: {listed}', 409)
+    if not issued:           # đơn xuất trước khi sản phẩm được theo dõi
+        return [tuple(x) for x in receipt_lots(cursor, {**product, 'product_id': ret['product_id']}, raw, quantity)]
+    lots, seen = [], set()
+    for entry in raw if isinstance(raw, list) else []:
+        entry = entry if isinstance(entry, dict) else {}
+        code = str(entry.get('Code') or '').strip().upper()
+        try:
+            part = parse_int(entry.get('Quantity', 1))
+        except (TypeError, ValueError):
+            part = 0
+        if code in seen or code not in issued or not 1 <= part <= issued[code][1]:
+            raise ApiError(f'Lô {code or "?"} không khớp phần đã xuất cho đơn này', 409)
+        seen.add(code)
+        lots.append((issued[code][0], part))
+    if sum(q for _, q in lots) != quantity:
+        raise ApiError(f'Tổng theo lô phải bằng số lượng trả ({quantity})', 409)
+    return lots
+
+
 @app.route('/api/returns/<rid>/receive', methods=['POST'])
 @limiter.limit("20 per minute")
 def receive_return_order(rid):
     err = admin_required()
     if err: return err
     d = request.get_json(silent=True) or {}
-    clean, err_msg = extract_whitelisted_fields(d, {'WarehouseID'})
+    clean, err_msg = extract_whitelisted_fields(d, {'WarehouseID', 'Lots'})
     if err_msg:
         return jsonify({'error': err_msg, 'code': 400}), 400
     warehouse_code = str(clean.get('WarehouseID') or '').strip()
@@ -6317,8 +6587,9 @@ def receive_return_order(rid):
 
         user_id = user_id_by_username(cursor, current_identity())
         supply.lock_products(cursor, [ret['product_id']])
+        lots = return_lots(cursor, ret, clean.get('Lots'))
         res = stock_change(cursor, ret['product_id'], warehouse_pk, int(ret['quantity']), 'SalesReturn',
-                           'SalesReturn', ret['id'], f'Hoàn hàng từ đơn {ret["OrderCode"]}', user_id)
+                           'SalesReturn', ret['id'], f'Hoàn hàng từ đơn {ret["OrderCode"]}', user_id, lots=lots)
         supply.recompute(cursor, [ret['product_id']], f'Nhập kho hàng trả {rid}', user_id)
         cursor.execute("""
             UPDATE sales_return SET status='Received', refund_status='Pending', received_at=NOW(),
@@ -6338,6 +6609,9 @@ def receive_return_order(rid):
             'NewQuantity': res['NewQuantity'],
             'AdjustmentID': res['MovementID'],
         })
+    except ApiError as e:
+        if conn: conn.rollback()
+        return api_error_response(e)
     except ValueError as e:
         if conn: conn.rollback()
         return jsonify({'error': str(e), 'code': 409}), 409

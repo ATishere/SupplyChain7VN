@@ -7,6 +7,8 @@ const newKey = () => `${Date.now().toString(36)}-${Math.random().toString(36).sl
 const place = (l) => [["Khu", l.Zone], ["Dãy", l.Aisle], ["Kệ", l.Rack], ["Tầng", l.Shelf]]
   .filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(" · ");
 const EMPTY = { Code: "", Zone: "", Aisle: "", Rack: "", Shelf: "" };
+const stockKey = (s) => s.LotCode ? `${s.ProductID}|${s.LotCode}` : s.ProductID;
+const lotText = (s) => s.LotCode ? ` · lô ${s.LotCode}${s.ExpiryDate ? ` (hạn ${s.ExpiryDate})` : ""}` : "";
 
 export const LocationModal = ({ warehouse, onClose }) => {
   const base = `/warehouses/${warehouse.WarehouseID}`;
@@ -14,7 +16,7 @@ export const LocationModal = ({ warehouse, onClose }) => {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(EMPTY);
-  const [move, setMove] = useState({ ProductID: "", FromLocation: "", ToLocation: "", Quantity: "" });
+  const [move, setMove] = useState({ Item: "", FromLocation: "", ToLocation: "", Quantity: "" });
   // Giữ nguyên khóa cho đến khi chuyển thành công, để bấm lại sau lỗi mạng không chuyển hai lần.
   const requestKey = useRef(newKey());
 
@@ -44,19 +46,21 @@ export const LocationModal = ({ warehouse, onClose }) => {
     if (await act(() => apiPost(`${base}/locations`, form), "Đã thêm vị trí.")) setForm(EMPTY);
   };
   const transfer = async () => {
-    const body = { ...move, Quantity: Number(move.Quantity), RequestKey: requestKey.current };
+    const { Item, ...rest } = move;
+    const [ProductID, LotCode] = Item.split("|");
+    const body = { ...rest, ProductID, ...(LotCode ? { LotCode } : {}), Quantity: Number(move.Quantity), RequestKey: requestKey.current };
     if (await act(() => apiPost(`${base}/transfers`, body), "Đã chuyển vị trí.")) {
       requestKey.current = newKey();
-      setMove({ ProductID: "", FromLocation: "", ToLocation: "", Quantity: "" });
+      setMove({ Item: "", FromLocation: "", ToLocation: "", Quantity: "" });
     }
   };
   const pick = (patch) => { requestKey.current = newKey(); setMove(m => ({ ...m, ...patch })); };
 
   const list = locations || [];
   const source = list.find(l => l.Code === move.FromLocation);
-  const available = source?.Stock.find(s => s.ProductID === move.ProductID)?.Quantity || 0;
+  const available = source?.Stock.find(s => stockKey(s) === move.Item)?.Quantity || 0;
   const quantity = Number(move.Quantity);
-  const ready = move.ProductID && move.ToLocation && Number.isInteger(quantity) && quantity > 0 && quantity <= available;
+  const ready = move.Item && move.ToLocation && Number.isInteger(quantity) && quantity > 0 && quantity <= available;
 
   return (
     <Modal title={`Vị trí trong kho · ${warehouse.WarehouseName}`} onClose={onClose} wide>
@@ -77,7 +81,7 @@ export const LocationModal = ({ warehouse, onClose }) => {
                 </button>
               )}
             </div>
-            <div style={muted}>{l.Stock.length ? l.Stock.map(s => `${s.ProductName} (${s.ProductID}) × ${s.Quantity}`).join(", ") : "Trống"}</div>
+            <div style={muted}>{l.Stock.length ? l.Stock.map(s => `${s.ProductName} (${s.ProductID})${lotText(s)} × ${s.Quantity}`).join(", ") : "Trống"}</div>
           </div>
         ))}
 
@@ -86,15 +90,15 @@ export const LocationModal = ({ warehouse, onClose }) => {
             <div style={{ ...boxStyle, display: "grid", gap: 8 }}>
               <b style={{ fontSize: 13 }}>Chuyển hàng giữa hai vị trí</b>
               <div><Label>TỪ VỊ TRÍ</Label>
-                <GlassSelect aria-label="Từ vị trí" value={move.FromLocation} onChange={e => pick({ FromLocation: e.target.value, ProductID: "" })} style={{ width: "100%" }}>
+                <GlassSelect aria-label="Từ vị trí" value={move.FromLocation} onChange={e => pick({ FromLocation: e.target.value, Item: "" })} style={{ width: "100%" }}>
                   <option value="">— chọn —</option>
                   {list.filter(l => l.Stock.length).map(l => <option key={l.Code} value={l.Code}>{l.Code}</option>)}
                 </GlassSelect>
               </div>
               <div><Label>SẢN PHẨM</Label>
-                <GlassSelect aria-label="Sản phẩm" value={move.ProductID} onChange={e => pick({ ProductID: e.target.value })} style={{ width: "100%" }}>
+                <GlassSelect aria-label="Sản phẩm" value={move.Item} onChange={e => pick({ Item: e.target.value })} style={{ width: "100%" }}>
                   <option value="">— chọn —</option>
-                  {(source?.Stock || []).map(s => <option key={s.ProductID} value={s.ProductID}>{s.ProductName} (có {s.Quantity})</option>)}
+                  {(source?.Stock || []).map(s => <option key={stockKey(s)} value={stockKey(s)}>{s.ProductName}{lotText(s)} (có {s.Quantity})</option>)}
                 </GlassSelect>
               </div>
               <div><Label>ĐẾN VỊ TRÍ</Label>
