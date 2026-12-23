@@ -1,0 +1,1 @@
+ALTER TABLE payment ADD COLUMN client_key VARCHAR(40) NULL;

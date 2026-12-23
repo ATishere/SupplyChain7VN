@@ -31,8 +31,11 @@ Mở `.env` và điền đầy đủ:
 ## Khởi tạo database
 
 ```bash
-mysql -u root -p < schema.sql
+mysql -u root -p < db_v2/schema_v2.sql
+python db_v2/migrate.py          # --status để xem trước; sao lưu trước khi chạy trên DB có dữ liệu
 ```
+
+`schema.sql` là lược đồ v1 cũ, chỉ còn dùng cho test di trú. Thay đổi lược đồ mới: thêm file `db_v2/migrations/NNN_ten.sql`.
 
 ## Chạy server
 

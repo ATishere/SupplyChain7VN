@@ -56,7 +56,7 @@ class FakeConn:
     def cursor(self, dictionary=False, **kw):
         return FakeCursor(self.db, dictionary)
 
-    def start_transaction(self):
+    def start_transaction(self, **kw):
         self.db.events.append("start")
 
     def commit(self):
@@ -125,10 +125,18 @@ def make_token():
 
 
 def account_row(role="admin", status="Active", org_id=None, customer_id=None,
-                org_status="Active", password_changed_at=None):
+                org_status="Active", password_changed_at=None, supplier_id=None, supplier_status=None):
     return {"Role": role, "Status": status, "OrganizationID": org_id, "CustomerID": customer_id,
-            "PasswordChangedAt": password_changed_at, "OrgStatus": org_status}
+            "PasswordChangedAt": password_changed_at, "OrgStatus": org_status,
+            "SupplierID": supplier_id, "SupplierStatus": supplier_status}
 
 
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(autouse=True)
+def _no_bin_allocation(monkeypatch):
+    """DB giả không mô phỏng tồn theo vị trí; phân bổ bin được kiểm trên DB thật (db_v2/tests)."""
+    import bins
+    monkeypatch.setattr(bins, "apply", lambda *args: None)

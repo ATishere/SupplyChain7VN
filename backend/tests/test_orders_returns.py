@@ -32,7 +32,7 @@ def test_admin_order_vat_out_of_range_rejected(client, fdb, make_token):
 
 def test_customer_order_price_and_vat_come_from_the_server(client, fdb, make_token):
     _as(fdb, "customer", customer_id="C1")
-    fdb.when("SELECT id FROM customer WHERE code", [{"id": 1}])
+    fdb.when("FROM customer WHERE code", [{"id": 1, "status": "Active", "deleted_at": None}])
     fdb.when("FROM product p JOIN tax_rate t", [{"id": 5, "list_price": Decimal("33333.33"), "rate": Decimal("10.00")}])
     fdb.when("LAST_INSERT_ID() AS n", [{"n": 7}])
     fdb.when("SELECT id FROM app_user WHERE username", [{"id": 1}])

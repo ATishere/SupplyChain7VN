@@ -12,7 +12,8 @@ Cách dùng:
     python backend/seed_cloud.py [--ssl-ca ca.pem] [--yes]
 
 An toàn:
-    - Idempotent: nếu tổ chức ORG001 đã có thì không làm gì.
+    - Idempotent: nếu tổ chức demo đã có thì không làm gì.
+    - Đặt ADMIN_PASSWORD, ADMIN2_PASSWORD, DEMO_PASSWORD (>= 10 ký tự) nếu không muốn sinh ngẫu nhiên.
     - KHÔNG có --dry-run: seed gọi API, mỗi lời gọi tự commit. Hãy thử trên DB sao lưu
       hoặc DB thử trước (db_v2/tests/run_api_check.sh chạy seed trên container sạch).
     - Cần chạy db_v2/schema_v2.sql (DB mới) hoặc migrate_v1_to_v2.sql (DB cũ) TRƯỚC.

@@ -7,7 +7,7 @@
 set -euo pipefail
 IMAGE="${1:-mariadb:10.11}"
 PORT="${2:-33907}"
-NAME="sc7-db-check"
+NAME="${SC7_CHECK_NAME:-sc7-db-check}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BACKEND="$(cd "$HERE/../.." && pwd)"
 PW="$(python -c 'import secrets;print(secrets.token_hex(8))')"   # mật khẩu ngẫu nhiên, chỉ sống cùng container

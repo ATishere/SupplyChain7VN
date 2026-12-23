@@ -13,7 +13,7 @@ def _login_rules(fdb, role, org="ORG1", customer_id=None):
     fdb.when(SESSION, [account_row(role=role, org_id=org, customer_id=customer_id)])
 
 
-def _cpr(status, org="ORG1", requested_by=10):
+def _cpr(status, org="ORG1", requested_by=99):
     # v2: tổ chức chính là customer nên mã tổ chức = mã khách hàng (CustomerCode)
     return {"id": 1, "Status": status, "CustomerCode": org, "RequestedByUserID": requested_by}
 
