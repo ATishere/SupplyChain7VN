@@ -182,7 +182,9 @@ def handle_mysql_error(e):
     # 1264 vượt miền số, 1265/1366 sai kiểu, 1292 sai ngày, 1406 quá dài, 1690 tràn số, 3819/4025 CHECK
     if errno in (1264, 1265, 1292, 1366, 1406, 1690, 3819, 4025):
         return jsonify({'error': 'Dữ liệu không hợp lệ (quá dài, quá lớn hoặc sai định dạng)', 'code': 400}), 400
-    if errno in (errorcode.ER_LOCK_DEADLOCK, errorcode.ER_LOCK_WAIT_TIMEOUT):
+    # TiDB hết lượt thử khóa bi quan thì báo mã chung 1105
+    tidb_lock = errno == 1105 and 'pessimistic lock retry limit' in str(e)
+    if errno in (errorcode.ER_LOCK_DEADLOCK, errorcode.ER_LOCK_WAIT_TIMEOUT) or tidb_lock:
         return jsonify({'error': 'Có thao tác khác đang chạy trên cùng dữ liệu, vui lòng thử lại', 'code': 409}), 409
     if errno in (errorcode.ER_NO_SUCH_TABLE, errorcode.ER_BAD_FIELD_ERROR):
         return jsonify({'error': 'CSDL thiếu bảng hoặc cột. Nạp db_v2/schema_v2.sql rồi chạy python db_v2/migrate.py',
