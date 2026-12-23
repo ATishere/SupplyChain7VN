@@ -39,9 +39,28 @@ app = Flask(__name__)
 # giải mã X-Forwarded-For thì rate limit theo IP sẽ gom MỌI người dùng vào một
 # bộ đếm. Đặt TRUST_PROXY_HOPS = số lớp proxy tin cậy (Render: 1). Mặc định 0
 # để tránh giả mạo X-Forwarded-For khi chạy trực tiếp.
-_proxy_hops = int(os.environ.get("TRUST_PROXY_HOPS", "0") or 0)
-if _proxy_hops > 0:
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_proxy_hops, x_proto=_proxy_hops, x_host=_proxy_hops)
+def configure_proxy(flask_app, hops):
+    """Tin đúng `hops` lớp proxy: IP client lấy từ phần tử cuối của X-Forwarded-For do proxy ghi.
+    hops=0: không tin header nào (chạy trực tiếp)."""
+    if hops > 0:
+        flask_app.wsgi_app = ProxyFix(flask_app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
+    return flask_app
+
+
+configure_proxy(app, int(os.environ.get("TRUST_PROXY_HOPS", "0") or 0))
+
+
+@app.after_request
+def security_headers(response):
+    """Header bảo mật cho API (OWASP A05). API chỉ trả JSON nên CSP chặt ở frontend, không ở đây."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-site")
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if request.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 # ══════════════════════════════════════════════════════
 #  JWT HARDENING (VULN-10 ADVANCED: Algorithm Confusion & Key Strength)
