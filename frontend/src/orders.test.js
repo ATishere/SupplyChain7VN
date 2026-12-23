@@ -149,8 +149,8 @@ test("người dùng tổ chức chỉ có nút trả hàng ở đơn Completed"
   mockApi({ "GET /orders": [listed("Accepted", 2), listed("Completed", 4)] });
   render(<Orders role="org_staff" />);
   await screen.findByRole("button", { name: /ORD-4$/ });
-  expect(names(rowOf("ORD-4"))).toEqual(["Ngày giao", "Đợt giao", "Trả hàng"]);
-  expect(names(rowOf("ORD-2"))).toEqual(["Ngày giao", "Đợt giao"]);
+  expect(names(rowOf("ORD-4"))).toEqual(["Ngày giao", "Thanh toán", "Đợt giao", "Trả hàng"]);
+  expect(names(rowOf("ORD-2"))).toEqual(["Ngày giao", "Thanh toán", "Đợt giao"]);
 });
 
 const session = {

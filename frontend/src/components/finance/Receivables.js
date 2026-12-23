@@ -3,8 +3,9 @@ import { apiFetch, apiPost } from "../../api/client";
 import { GlassCard, EmptyState, Modal, Spinner, GlassInput, GlassSelect, Label, showToast } from "../ui";
 import { Tag, Notice, boxStyle, muted } from "../ui/notice";
 import { PageHeader } from "../layout/PageHeader";
+import { GatewayTransactions } from "./PayOnline";
 
-const METHODS = { BANK_TRANSFER: "Chuyển khoản", CASH: "Tiền mặt", EWALLET: "Ví điện tử" };
+const METHODS = { BANK_TRANSFER: "Chuyển khoản", CASH: "Tiền mặt", EWALLET: "Ví điện tử", VNPAY: "VNPay" };
 const money = (n) => `${Number(n || 0).toLocaleString("vi-VN")} ₫`;
 // Một khóa cho một lần mở hộp thoại: bấm lại hay mạng gửi lại không tạo bút toán thứ hai.
 const newKey = () => `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -35,7 +36,7 @@ const PayModal = ({ invoice, onClose, onSaved }) => {
         </div>
         <div><Label>PHƯƠNG THỨC</Label>
           <GlassSelect aria-label="Phương thức" value={method} onChange={e => setMethod(e.target.value)} style={{ width: "100%" }}>
-            {Object.entries(METHODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {Object.entries(METHODS).filter(([value]) => value !== "VNPAY").map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </GlassSelect>
         </div>
         <div><Label>SỐ THAM CHIẾU</Label>
@@ -70,7 +71,7 @@ const PaymentsModal = ({ invoice, onClose, onSaved }) => {
               <strong>{money(p.Amount)}</strong>
               <span style={muted}>{METHODS[p.Method] || p.Method}{p.ReferenceNo ? ` · ${p.ReferenceNo}` : ""}{p.PaidAt ? ` · ${String(p.PaidAt).slice(0, 10)}` : ""}</span>
               {p.Status === "Void" ? <Tag tone="danger">Đã hủy</Tag>
-                : <button type="button" className="btn-danger" onClick={() => { setVoiding(p.PaymentID); setReason(""); }}>Hủy bút toán</button>}
+                : p.Method !== "VNPAY" && <button type="button" className="btn-danger" onClick={() => { setVoiding(p.PaymentID); setReason(""); }}>Hủy bút toán</button>}
             </div>
             {p.VoidReason && <div style={muted}>Lý do hủy: {p.VoidReason}</div>}
             {voiding === p.PaymentID && (
@@ -120,6 +121,7 @@ export const Receivables = () => {
           </div>
         </GlassCard>
       ))}
+      <GatewayTransactions onChanged={load} />
       {paying && <PayModal invoice={paying} onClose={() => setPaying(null)} onSaved={saved} />}
       {viewing && <PaymentsModal invoice={viewing} onClose={() => setViewing(null)} onSaved={saved} />}
     </div>

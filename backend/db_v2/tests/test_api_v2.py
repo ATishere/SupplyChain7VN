@@ -2851,3 +2851,145 @@ def test_p45_two_approvers_at_once_count_one_step_each(env, flow):
     assert sql(env, "SELECT COUNT(*) AS n FROM approval_action x JOIN approval_instance a ON a.id=x.instance_id "
                     "JOIN purchase_requisition r ON r.id=a.doc_id AND a.doc_type='PR' WHERE r.code=%s",
                (pr,))[0]["n"] == 1
+
+
+# ── Phase 4.6: thanh toán VNPay sandbox ───────────────────────────────────
+@pytest.fixture
+def gateway(env, monkeypatch):
+    """Bật VNPay với khóa giả; trả hàm gọi IPN được ký đúng (hoặc cố tình sai)."""
+    import vnpay
+    monkeypatch.setenv("VNPAY_TMN_CODE", "TESTTMN1")
+    monkeypatch.setenv("VNPAY_HASH_SECRET", "test-secret")
+    monkeypatch.setenv("VNPAY_RETURN_URL", "http://localhost:3000/")
+
+    def ipn(txn, amount, code="00", state="00", secret="test-secret", tmn="TESTTMN1"):
+        params = {"vnp_TmnCode": tmn, "vnp_TxnRef": txn, "vnp_Amount": str(int(round(amount * 100))),
+                  "vnp_ResponseCode": code, "vnp_TransactionStatus": state, "vnp_TransactionNo": "14000001",
+                  "vnp_BankCode": "NCB", "vnp_OrderInfo": "Thanh toan"}
+        params["vnp_SecureHash"] = vnpay.digest(secret, vnpay.canonical(params))
+        r = env["client"].get("/api/payments/vnpay/ipn", query_string=params)
+        assert r.status_code == 200
+        return r.get_json()["RspCode"]
+    return ipn
+
+
+def pay(env, order, who="org"):
+    return call(env, who, "post", f"/api/orders/{order}/pay", json={})
+
+
+def pay_state(env, order, who="org"):
+    return call(env, who, "get", f"/api/orders/{order}/payment").get_json()
+
+
+def test_p46_off_without_configuration(env, monkeypatch):
+    monkeypatch.delenv("VNPAY_TMN_CODE", raising=False)
+    order = _accepted(env, "VN-OFF", 2)
+    assert pay_state(env, order)["Enabled"] is False
+    assert pay(env, order).status_code == 503
+
+
+def test_p46_only_the_owner_pays_and_ipn_books_once(env, gateway):
+    order = _accepted(env, "VN-OK", 2)
+    due = pay_state(env, order)["Outstanding"]
+    assert due > 0 and pay(env, order, "admin").status_code == 403
+    first, again = pay(env, order).get_json(), pay(env, order).get_json()
+    assert first == again and first["PaymentUrl"].startswith("https://sandbox.vnpayment.vn/")
+    txn = first["TxnRef"]
+    assert gateway(txn, due, secret="wrong") == "97"
+    assert gateway("SC-none", due) == "01"
+    assert gateway(txn, due, tmn="OTHER") == "01"
+    assert gateway(txn, due - 1) == "04"
+    assert _invoice(env, order)["Paid"] == 0
+    assert gateway(txn, due) == "00" and gateway(txn, due) == "02"
+    invoice = _invoice(env, order)
+    assert invoice["Paid"] == due and invoice["Outstanding"] == 0 and len(invoice["Payments"]) == 1
+    result = call(env, "org", "get", f"/api/payments/vnpay/result/{txn}").get_json()
+    assert result["Status"] == "Success" and result["OrderID"] == order
+    assert pay(env, order).status_code == 409
+    paid_id = invoice["Payments"][0]["PaymentID"]
+    assert call(env, "admin", "post", f"/api/payments/{paid_id}/void", json={"Reason": "x"}).status_code == 409
+
+
+def test_p46_other_customers_see_nothing(env, gateway):
+    other = _new_org(env, "VNPay Other Co")
+    s2_product(env, "VN-ISO", stock=5, warehouses=("W-S2A",))
+    order = adm(env, "post", "/api/orders", json={
+        "OrderDate": date.today().isoformat(), "ProductID": "VN-ISO", "Quantity": 1, "CustomerID": other})["OrderID"]
+    assert status(env, order, "Accepted").status_code == 200
+    assert pay(env, order).status_code == 404
+    assert call(env, "org", "get", f"/api/orders/{order}/payment").status_code == 404
+    mine = _accepted(env, "VN-MINE", 1)
+    txn = pay(env, mine).get_json()["TxnRef"]
+    execute(env, "UPDATE payment_transaction SET invoice_id=(SELECT s.id FROM sales_invoice s JOIN sales_order o "
+                 "ON o.id=s.order_id WHERE o.code=%s) WHERE txn_ref=%s", (order, txn))
+    assert call(env, "org", "get", f"/api/payments/vnpay/result/{txn}").status_code == 404
+    assert call(env, "org", "get", "/api/payments/vnpay/transactions").status_code == 403
+
+
+def test_p46_failed_payment_books_nothing_and_manual_vnpay_is_refused(env, gateway):
+    order = _accepted(env, "VN-FAIL", 2)
+    due = pay_state(env, order)["Outstanding"]
+    number = _invoice(env, order)["InvoiceNo"]
+    manual = call(env, "admin", "post", f"/api/invoices/{number}/payments",
+                  json={"Amount": due, "Method": "VNPAY", "ClientKey": "vn-manual"})
+    assert manual.status_code == 400
+    txn = pay(env, order).get_json()["TxnRef"]
+    assert gateway(txn, due, code="24", state="02") == "00"
+    assert _invoice(env, order)["Paid"] == 0
+    assert pay(env, order).get_json()["TxnRef"] != txn
+
+
+def test_p46_money_that_cannot_be_booked_goes_to_review(env, gateway):
+    order = _accepted(env, "VN-REVIEW", 2)
+    due = pay_state(env, order)["Outstanding"]
+    txn = pay(env, order).get_json()["TxnRef"]
+    assert _pay(env, _invoice(env, order)["InvoiceNo"], due, "vn-cash-first").status_code == 201
+    assert gateway(txn, due) == "00"
+    row = next(t for t in adm(env, "get", "/api/payments/vnpay/transactions") if t["TxnRef"] == txn)
+    assert row["Status"] == "Review" and row["Note"]
+    assert _invoice(env, order)["Paid"] == due
+
+
+def test_p46_expiry_late_ipn_and_concurrent_ipn(env, gateway):
+    order = _accepted(env, "VN-LATE", 2)
+    due = pay_state(env, order)["Outstanding"]
+    old = pay(env, order).get_json()["TxnRef"]
+    execute(env, "UPDATE payment_transaction SET expires_at = expires_at - INTERVAL 1 HOUR WHERE txn_ref=%s", (old,))
+    assert pay_state(env, order)["Transactions"][0]["Status"] == "Expired"
+    assert pay(env, order).get_json()["TxnRef"] != old
+    codes = []
+    threads = [threading.Thread(target=lambda: codes.append(gateway(old, due))) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert codes.count("00") == 1 and len(codes) == 3
+    assert len(_invoice(env, order)["Payments"]) == 1
+
+
+def test_p46_reconcile_books_what_the_gateway_confirms(env, gateway, monkeypatch):
+    import vnpay
+    order = _accepted(env, "VN-QUERY", 2)
+    due = pay_state(env, order)["Outstanding"]
+    txn = pay(env, order).get_json()["TxnRef"]
+    answer = {}
+
+    def fake(url, body):
+        assert url == vnpay.QUERY_URL and body["vnp_TxnRef"] == txn
+        reply = {"vnp_ResponseCode": "00", "vnp_TxnRef": txn, "vnp_Amount": str(int(round(due * 100))), **answer}
+        return dict(reply, vnp_SecureHash=vnpay.pipe("test-secret", reply, vnpay.REPLY_FIELDS))
+    monkeypatch.setattr(vnpay, "post_json", fake)
+    check = lambda who="admin": call(env, who, "post", f"/api/payments/vnpay/transactions/{txn}/reconcile", json={})
+    assert check("org").status_code == 403
+    answer["vnp_TransactionStatus"] = "01"
+    assert check().get_json()["Status"] == "Pending"
+    answer.update(vnp_TransactionStatus="00", vnp_Amount="1")
+    assert check().get_json()["Status"] == "Pending"
+    del answer["vnp_Amount"]
+    assert check().get_json()["Status"] == "Success"
+    assert check().get_json()["Status"] == "Success" and len(_invoice(env, order)["Payments"]) == 1
+
+    def down(url, body):
+        raise OSError("timeout")
+    monkeypatch.setattr(vnpay, "post_json", down)
+    assert check().status_code == 502

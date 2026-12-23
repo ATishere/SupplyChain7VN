@@ -37,6 +37,7 @@ import { PromiseModal } from "./components/orders/PromiseModal";
 import { ShipmentModal } from "./components/orders/ShipmentModal";
 import { LocationModal } from "./components/warehouses/LocationModal";
 import { Receivables } from "./components/finance/Receivables";
+import { PayButton, PaymentReturn } from "./components/finance/PayOnline";
 import { Production } from "./components/production/Production";
 import { SupplierPerformance } from "./components/purchasing/SupplierPerformance";
 import { Replenishment } from "./components/purchasing/Replenishment";
@@ -1333,6 +1334,9 @@ const Orders = ({ refreshPending, role, userId }) => {
                             ? <button type="button" className="btn-teal" onClick={()=>setPromiseTarget(o)} style={{ padding:"5px 12px", fontSize:12 }}>Ngày giao</button>
                             : <button type="button" className="btn-teal" onClick={()=>setAvailability({ order:o })} style={{ padding:"5px 12px", fontSize:12 }}>{o.Status === "Pending" ? "Khả năng giao" : "Lịch sử giao"}</button>}
                         </div>
+                      )}
+                      {isOrgView && ["Accepted","Processing","Completed"].includes(o.Status) && (
+                        <div style={{ marginBottom: 6 }}><PayButton orderId={o.OrderID} style={{ padding:"5px 12px", fontSize:12 }} /></div>
                       )}
                       {["Accepted","Processing","Completed"].includes(o.Status) && (
                         <div style={{ marginBottom: 6 }}>
@@ -2775,6 +2779,7 @@ export default function App() {
   const [navOpen, setNavOpen] = useState(false);
   const [userId, setUserId] = useState(null);
   const [changingPassword, setChangingPassword] = useState(false);
+  const [returnedTxn, setReturnedTxn] = useState(() => new URLSearchParams(window.location.search).get("vnp_TxnRef"));
 
   useEffect(() => { setNavOpen(false); }, [location.pathname]);
 
@@ -2860,6 +2865,13 @@ export default function App() {
   const supplierView = isSupplierRole(user?.role);
   const navItems = navForRole(user?.role);
 
+  // VNPay chuyển về kèm tham số trên URL; chỉ lấy mã giao dịch, trạng thái hỏi máy chủ
+  if (returnedTxn) {
+    return <PaymentReturn txnRef={returnedTxn} onClose={() => {
+      window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+      setReturnedTxn(null);
+    }} />;
+  }
   if (screen === "landing") return <LandingPage onEnter={() => setScreen("login")} />;
   if (screen === "login")   return <LoginPage onLogin={handleLogin} onCustomerPortal={() => setScreen("customer")} />;
   if (screen === "customer") return <><ToastContainer /><CustomerPortal onBack={() => handleLogout("login")} /></>;

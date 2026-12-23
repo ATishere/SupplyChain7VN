@@ -48,6 +48,7 @@ _ADMIN_ONLY = (
     'get_replenishment', 'get_replenishment_decisions', 'put_replenishment_policy', 'post_replenishment_decision',
     'get_workflows', 'publish_workflow', 'disable_workflow', 'get_approvals', 'get_approval', 'decide_approval',
     'resubmit_purchase_requisition', 'get_delegations', 'add_delegation', 'revoke_delegation',
+    'get_payment_transactions', 'reconcile_payment',
     'get_work_centers', 'add_work_center', 'update_work_center', 'get_recipes', 'put_recipe', 'delete_recipe',
     'get_ctp', 'get_production_orders', 'add_production_order', 'complete_production_order',
     'cancel_production_order', 'reschedule_production_order',
@@ -68,6 +69,7 @@ _FOR_EVERYONE = (
     'get_orders', 'get_order', 'add_order', 'update_order_status', 'get_order_promise',
     'get_order_shipments',
     'get_returns', 'add_return_order',
+    'get_order_payment', 'get_payment_result',       # handler tự lọc theo khách sở hữu
 )
 
 ENDPOINT_ROLES = {
@@ -82,6 +84,7 @@ ENDPOINT_ROLES = {
     'update_org_member': frozenset({ORG_MANAGER}),
     'update_organization': frozenset({ADMIN, ORG_MANAGER}),
     'add_customer_purchase_request': _ORG | {CUSTOMER},
+    'start_order_payment': _ORG | {CUSTOMER},
     'update_customer': frozenset({ADMIN, ORG_MANAGER, CUSTOMER}),
 }
 

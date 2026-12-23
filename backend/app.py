@@ -25,6 +25,7 @@ import production
 import replenishment
 import supply
 import supplier_stats
+import vnpay
 from core_utils import (
     to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
     validate_new_password, parse_int, MAX_PASSWORD_BYTES,
@@ -256,7 +257,8 @@ def handle_unexpected_error(e):
 #  except the two login endpoints below
 # ══════════════════════════════════════════════════════
 
-PUBLIC_PATHS = {"/api/auth/login", "/api/auth/customer-login", "/api/health"}
+PUBLIC_PATHS = {"/api/auth/login", "/api/auth/customer-login", "/api/health",
+                "/api/payments/vnpay/ipn"}          # IPN: xác thực bằng chữ ký HMAC
 
 
 def _jwt_expiry_utc(claims):
@@ -5863,6 +5865,8 @@ def add_payment(invoice_no):
         client_key = str(data.get('ClientKey') or '').strip()
         if not re.fullmatch(r'[A-Za-z0-9-]{1,40}', client_key):
             raise ApiError('Cần ClientKey (1-40 ký tự chữ, số, gạch ngang) để chống ghi trùng', 400)
+        if data.get('Method') == 'VNPAY':
+            raise ApiError('Bút toán VNPay chỉ do hệ thống ghi từ kết quả của cổng', 400)
         payment_id, created = finance.record_payment(
             cursor, invoice_no, amount, str(data.get('Method') or ''), client_key,
             str(data.get('ReferenceNo') or '').strip()[:60] or None, user_id_by_username(cursor, current_identity()))
@@ -5881,6 +5885,111 @@ def void_payment(payment_id):
         finance.void_payment(cursor, payment_id, reason, user_id_by_username(cursor, current_identity()))
         audit(cursor, 'PAYMENT_VOIDED', entity_type='payment', entity_id=str(payment_id), detail=reason)
         return jsonify({'message': 'Đã hủy bút toán thu'})
+    return admin_transaction(work)
+
+
+def own_customer_code():
+    """None cho admin (xem mọi khách); khách/tổ chức chỉ thấy của mình."""
+    claims = get_jwt()
+    if claims.get('role') == 'admin':
+        return None
+    code = claims_customer_code(claims)
+    if not code:
+        raise ApiError('Tài khoản chưa thuộc tổ chức nào', 403)
+    return code
+
+
+@app.route('/api/orders/<oid>/payment', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_order_payment(oid):
+    def work(cursor):
+        invoice = vnpay.invoice_of(cursor, oid, own_customer_code())
+        if not invoice:
+            raise ApiError('Đơn hàng chưa có hóa đơn', 404)
+        cursor.execute(vnpay.SELECT + " WHERE t.invoice_id=%s ORDER BY t.id DESC LIMIT 10", (invoice['id'],))
+        return jsonify(json_safe({'Enabled': bool(vnpay.config()), 'InvoiceNo': invoice['invoice_no'],
+                                  'Outstanding': invoice['outstanding'],
+                                  'Transactions': vnpay.present(cursor.fetchall())}))
+    return run_transaction(work)
+
+
+@app.route('/api/orders/<oid>/pay', methods=['POST'])
+@limiter.limit("10 per minute")
+def start_order_payment(oid):
+    def work(cursor):
+        cfg = vnpay.config()
+        if not cfg:
+            raise ApiError('Thanh toán trực tuyến chưa được bật', 503)
+        invoice = vnpay.invoice_of(cursor, oid, own_customer_code(), lock_row=True)
+        if not invoice:
+            raise ApiError('Đơn hàng chưa có hóa đơn', 404)
+        if invoice['outstanding'] <= 0:
+            raise ApiError('Hóa đơn không còn số phải trả', 409)
+        txn_ref, url = vnpay.create(cursor, cfg, invoice['id'], invoice['invoice_no'], invoice['outstanding'],
+                                    user_id_by_username(cursor, current_identity()), request.remote_addr)
+        audit(cursor, 'PAYMENT_STARTED', entity_type='invoice', entity_id=invoice['invoice_no'],
+              detail=f"Txn={txn_ref} Amount={invoice['outstanding']}")
+        return jsonify({'TxnRef': txn_ref, 'PaymentUrl': url}), 201
+    return run_transaction(work)
+
+
+@app.route('/api/payments/vnpay/ipn', methods=['GET'])
+@limiter.limit("600 per minute")
+def vnpay_ipn():
+    """VNPay gọi máy chủ tới máy chủ. Luôn trả 200 + RspCode theo tài liệu của VNPay."""
+    def work(cursor):
+        code, message = vnpay.handle_ipn(cursor, vnpay.config(), request.args.to_dict())
+        return jsonify({'RspCode': code, 'Message': message})
+    try:
+        return run_transaction(work)
+    except Exception:
+        app.logger.exception('VNPay IPN lỗi')
+        return jsonify({'RspCode': '99', 'Message': 'Unknow error'})
+
+
+@app.route('/api/payments/vnpay/result/<txn_ref>', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_payment_result(txn_ref):
+    def work(cursor):
+        code = own_customer_code()
+        cursor.execute(vnpay.SELECT + " WHERE t.txn_ref=%s", (txn_ref,))
+        row = cursor.fetchone()
+        if not row or (code is not None and row['CustomerID'] != code):
+            raise ApiError('Không tìm thấy giao dịch', 404)
+        return jsonify(json_safe(vnpay.present([row])[0]))
+    return run_transaction(work)
+
+
+@app.route('/api/payments/vnpay/transactions', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_payment_transactions():
+    def work(cursor):
+        cursor.execute(vnpay.SELECT + " ORDER BY t.id DESC LIMIT 200")
+        return jsonify(json_safe(vnpay.present(cursor.fetchall())))
+    return admin_transaction(work)
+
+
+@app.route('/api/payments/vnpay/transactions/<txn_ref>/reconcile', methods=['POST'])
+@limiter.limit("20 per minute")
+def reconcile_payment(txn_ref):
+    cfg = vnpay.config()
+
+    def find(cursor):
+        cursor.execute("SELECT created_at FROM payment_transaction WHERE txn_ref=%s", (txn_ref,))
+        return cursor.fetchone()
+    found = admin_transaction(find)
+    if not cfg:
+        raise ApiError('Thanh toán trực tuyến chưa được bật', 503)
+    if not found:
+        raise ApiError('Không tìm thấy giao dịch', 404)
+    reply = vnpay.query(cfg, txn_ref, found['created_at'], request.remote_addr)     # gọi mạng ngoài giao dịch DB
+    if reply is None:
+        return jsonify({'error': 'VNPay không trả lời hợp lệ, thử lại sau', 'code': 502}), 502
+
+    def work(cursor):
+        status = vnpay.apply_query(cursor, vnpay.lock(cursor, txn_ref), reply)
+        audit(cursor, 'PAYMENT_RECONCILED', entity_type='payment_txn', entity_id=txn_ref, to_status=status)
+        return jsonify({'Status': status})
     return admin_transaction(work)
 
 

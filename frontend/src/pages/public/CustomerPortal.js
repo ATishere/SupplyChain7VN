@@ -9,6 +9,7 @@ import {
 } from "../../components/ui";
 import { PromiseModal } from "../../components/orders/PromiseModal";
 import { ShipmentModal } from "../../components/orders/ShipmentModal";
+import { PayButton } from "../../components/finance/PayOnline";
 import { todayIso } from "../../utils/promise";
 import { ReturnModal } from "../../components/orders/ReturnModal";
 import { ChangePasswordModal } from "../../components/account/ChangePasswordModal";
@@ -371,6 +372,9 @@ export const CustomerPortal = ({ onBack }) => {
                             )}
                             {["Accepted", "Processing", "Completed"].includes(o.Status) && (
                               <button type="button" className="btn-ghost" onClick={() => setShipmentTarget(o)} style={{ padding: "5px 12px", fontSize: 12, marginRight: 8 }}>Đợt giao</button>
+                            )}
+                            {["Accepted", "Processing", "Completed"].includes(o.Status) && (
+                              <PayButton orderId={o.OrderID} style={{ padding: "5px 12px", fontSize: 12, marginRight: 8 }} />
                             )}
                             {o.Status === "Pending" ? (
                               <button type="button" className="btn-danger" onClick={() => cancelOrder(o)} disabled={cancelling === o.OrderID} style={{ padding: "5px 12px", fontSize: 12 }}>

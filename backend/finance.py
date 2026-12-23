@@ -65,10 +65,12 @@ def record_payment(cursor, invoice_no, amount, method, client_key, reference_no,
 
 
 def void_payment(cursor, payment_id, reason, user_id):
-    cursor.execute("SELECT invoice_id FROM payment WHERE id=%s", (payment_id,))
+    cursor.execute("SELECT invoice_id, method_code FROM payment WHERE id=%s", (payment_id,))
     row = cursor.fetchone()
     if not row:
         raise FinanceError('Không tìm thấy bút toán', 404)
+    if row['method_code'] == 'VNPAY':
+        raise FinanceError('Tiền đã vào qua VNPay, không hủy tay được')
     cursor.execute("SELECT id FROM sales_invoice WHERE id=%s FOR UPDATE", (row['invoice_id'],))
     cursor.fetchall()
     cursor.execute("SELECT status FROM payment WHERE id=%s FOR UPDATE", (payment_id,))
