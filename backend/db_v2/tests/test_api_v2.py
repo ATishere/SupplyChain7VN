@@ -2515,3 +2515,147 @@ def test_p43_price_history_and_access(env):
     assert get("admin", "/api/supplier-performance/prices") == 400
     assert get("org", "/api/supplier-performance") == 403
     assert get("org", "/api/supplier-performance/prices?product_id=SI-G") == 403
+
+
+# ── Phase 4.2: đề xuất nhập hàng ──────────────────────────────────────────
+def past_demand(env, sku, qty, days_ago):
+    day_ = (date.today() - timedelta(days=days_ago)).isoformat()
+    order = s2_order(env, sku, qty, OrderDate=day_)
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE sales_order SET status='Completed', requested_date=NULL WHERE code=%s", (order,))
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+
+
+def rp_product(env, sku, stock=0, lead=10, history=True):
+    s2_product(env, sku, stock)
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE supplier_product sp JOIN product p ON p.id=sp.product_id SET sp.lead_time_days=%s "
+                    "WHERE p.sku=%s", (lead, sku))
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    if history:
+        for ago in (7, 14, 21, 28):
+            past_demand(env, sku, 14, ago)
+
+
+def rp(env, sku):
+    return next(i for i in adm(env, "get", "/api/replenishment")["Items"] if i["ProductID"] == sku)
+
+
+def decide(env, sku, ok=(201,), who="admin", **body):
+    r = call(env, who, "post", f"/api/replenishment/{sku}/decision", json=body)
+    assert r.status_code in ok, (r.status_code, r.get_json())
+    return r.get_json()
+
+
+def test_p42_suggestion_from_history_lead_time_and_stock(env):
+    rp_product(env, "RP-1", 20)
+    item = rp(env, "RP-1")
+    assert (item["Status"], item["Basis"], item["DailyDemand"], item["LeadTimeDays"]) == ("REORDER", "HISTORY", 2, 10)
+    assert (item["SafetyStock"], item["ReorderPoint"], item["Position"], item["SuggestedQuantity"]) == (26, 46, 20, 86)
+    assert item["StockoutDate"] == (date.today() + timedelta(days=11)).isoformat()
+    assert item["OrderByDate"] == (date.today() + timedelta(days=1)).isoformat()
+    assert item["DaysOfInventory"] == 10 and item["StockoutRisk"] is False and item["Reasons"]
+    adm(env, "put", "/api/replenishment/RP-1/policy",
+        json={"MinOrderQty": 100, "PackSize": 12, "ServiceLevel": 95, "ReviewDays": 30})
+    assert rp(env, "RP-1")["SuggestedQuantity"] == 108
+
+
+def test_p42_position_counts_each_supply_and_demand_once(env):
+    rp_product(env, "RP-2", 20)
+    part = s2_po(env, "RP-2", 30, expected=(date.today() + timedelta(days=3)).isoformat())
+    adm(env, "post", f"/api/purchase-orders/{part}/receipts",
+        json={"Items": [{"ProductID": "RP-2", "QuantityReceived": 10}]})          # tồn 30, còn về 20
+    s2_po(env, "RP-2", 5, send=False)                                            # chưa gửi
+    adm(env, "post", "/api/purchase-requisitions", json={"Items": [{"ProductID": "RP-2", "Quantity": 7}]})
+    accepted = s2_order(env, "RP-2", 4)
+    assert status(env, accepted, "Accepted").status_code == 200                  # đã giữ
+    s2_order(env, "RP-2", 6)                                                     # chờ duyệt
+    item = rp(env, "RP-2")
+    assert (item["OnHand"], item["Reserved"], item["Available"]) == (30, 4, 26)
+    assert (item["Incoming"], item["Pipeline"], item["Committed"]) == (20, 12, 6)
+    assert item["Position"] == 26 + 20 + 12 - 6
+
+
+def test_p42_accept_makes_one_pending_request(env):
+    rp_product(env, "RP-3", 20)
+    first = decide(env, "RP-3", Decision="Accept", ClientKey="rp3-a")
+    again = decide(env, "RP-3", ok=(200,), Decision="Accept", ClientKey="rp3-a")
+    assert first["PRID"] == again["PRID"]
+    decide(env, "RP-3", ok=(409,), Decision="Accept", ClientKey="rp3-b")          # đã đủ nhờ PR này
+    rows = sql(env, "SELECT r.code, r.status, i.quantity FROM purchase_requisition r "
+                    "JOIN purchase_requisition_item i ON i.pr_id=r.id JOIN product p ON p.id=i.product_id "
+                    "WHERE p.sku='RP-3'")
+    assert [(r["code"], r["status"], r["quantity"]) for r in rows] == [(first["PRID"], "Pending_Approval", 86)]
+    log = next(d for d in adm(env, "get", "/api/replenishment/decisions") if d["ProductID"] == "RP-3")
+    assert (log["Decision"], log["Quantity"], log["SuggestedQuantity"], log["PRID"]) == ("Accepted", 86, 86,
+                                                                                        first["PRID"])
+    assert rp(env, "RP-3")["Status"] == "OK"
+
+
+def test_p42_two_accepts_at_once_make_one_request(env):
+    rp_product(env, "RP-4", 20)
+    codes = []
+    def go(key):
+        codes.append(call(env, "admin", "post", "/api/replenishment/RP-4/decision",
+                          json={"Decision": "Accept", "ClientKey": key}).status_code)
+    threads = [threading.Thread(target=go, args=(f"rp4-{n}",)) for n in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(codes) == [201, 409]
+
+
+def test_p42_dismiss_and_validation(env):
+    rp_product(env, "RP-5", 20)
+    decide(env, "RP-5", ok=(400,), Decision="Dismiss", ClientKey="rp5-a")          # thiếu lý do
+    decide(env, "RP-5", Decision="Dismiss", Reason="chờ báo giá mới", ClientKey="rp5-b")
+    item = rp(env, "RP-5")
+    assert item["Status"] == "REORDER" and item["Dismissed"]["Reason"] == "chờ báo giá mới"
+    decide(env, "RP-5", ok=(400,), Decision="Accept", Quantity=0, ClientKey="rp5-c")
+    decide(env, "RP-5", ok=(400,), Decision="Maybe", ClientKey="rp5-d")
+    decide(env, "RP-5", ok=(400,), Decision="Accept")
+    decide(env, "NOPE", ok=(404,), Decision="Accept", ClientKey="rp5-e")
+    decide(env, "RP-5", ok=(403,), who="org", Decision="Accept", ClientKey="rp5-f")
+    assert call(env, "org", "get", "/api/replenishment").status_code == 403
+    bad = {"MinOrderQty": 0, "PackSize": 0, "ServiceLevel": 95, "ReviewDays": 30}
+    assert call(env, "admin", "put", "/api/replenishment/RP-5/policy", json=bad).status_code == 400
+    assert call(env, "admin", "put", "/api/replenishment/RP-5/policy",
+                json={**bad, "PackSize": 1, "ServiceLevel": 80}).status_code == 400
+
+
+def test_p42_without_history_the_manual_threshold_is_used_and_labelled(env):
+    rp_product(env, "RP-6", 20, history=False)
+    item = rp(env, "RP-6")
+    assert (item["Basis"], item["Status"], item["DailyDemand"], item["SafetyStock"], item["StockoutDate"]) == \
+        ("MANUAL", "REORDER", None, None, None)
+    assert item["SuggestedQuantity"] == 30                                     # ngưỡng tay 50 - vị thế 20
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE product SET created_at = created_at - INTERVAL 120 DAY WHERE sku='RP-6'")
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    slow = rp(env, "RP-6")
+    assert (slow["Status"], slow["SuggestedQuantity"]) == ("SLOW", 0)
+
+
+def test_p42_excess_stock_and_manufactured_goods(env):
+    rp_product(env, "RP-7", 500)
+    assert (rp(env, "RP-7")["Status"], rp(env, "RP-7")["ExcessQuantity"]) == ("EXCESS", 140)
+    fg, _ = plant(env, "RP-M")
+    item = rp(env, fg)
+    assert item["Manufactured"] is True
+    decide(env, fg, ok=(409,), Decision="Accept", ClientKey="rpm-a")

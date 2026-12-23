@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import unicodedata
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -20,6 +21,7 @@ import bins
 import demand
 import finance
 import production
+import replenishment
 import supply
 import supplier_stats
 from core_utils import (
@@ -5885,6 +5887,111 @@ def get_supplier_prices():
             raise ApiError('Cần product_id', 400)
         return jsonify(json_safe(supplier_stats.price_history(cursor, live_product(cursor, sku)['id'])))
     return admin_transaction(work)
+
+
+@app.route('/api/replenishment', methods=['GET'])
+@limiter.limit("30 per minute")
+def get_replenishment():
+    return admin_transaction(lambda cursor: jsonify(json_safe(replenishment.suggestions(cursor))))
+
+
+@app.route('/api/replenishment/decisions', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_replenishment_decisions():
+    return admin_transaction(lambda cursor: jsonify(json_safe(replenishment.decisions(cursor))))
+
+
+def replenishment_product(cursor, sku):
+    product = replenishment.product_row(cursor, sku)
+    if not product:
+        raise ApiError(f'Sản phẩm không tồn tại hoặc đã ngừng: {sku}', 404)
+    return product
+
+
+@app.route('/api/replenishment/<sku>/policy', methods=['PUT'])
+@limiter.limit("30 per minute")
+def put_replenishment_policy(sku):
+    err = admin_required()
+    if err: return err
+    clean, err_msg = extract_whitelisted_fields(request.get_json(silent=True) or {},
+                                                set(replenishment.DEFAULT_POLICY))
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+
+    def work(cursor):
+        product = replenishment_product(cursor, sku)
+        minimum = positive_int(clean.get('MinOrderQty'), 'MinOrderQty')
+        pack = positive_int(clean.get('PackSize'), 'PackSize')
+        level = positive_int(clean.get('ServiceLevel'), 'ServiceLevel', 90, 99)
+        if level not in replenishment.Z:
+            raise ApiError('ServiceLevel chỉ nhận 90, 95 hoặc 99', 400)
+        review = positive_int(clean.get('ReviewDays'), 'ReviewDays', 1, 365)
+        cursor.execute("INSERT INTO replenishment_policy (product_id, min_order_qty, pack_size, service_level, "
+                       "review_days) VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE min_order_qty=%s, "
+                       "pack_size=%s, service_level=%s, review_days=%s",
+                       (product['id'], minimum, pack, level, review, minimum, pack, level, review))
+        audit(cursor, 'REPLENISHMENT_POLICY_SET', entity_type='product', entity_id=sku,
+              detail=f'MOQ={minimum} Pack={pack} Level={level} Review={review}')
+        return jsonify({'message': 'Đã lưu thông số đặt hàng'})
+    return run_transaction(work)
+
+
+@app.route('/api/replenishment/<sku>/decision', methods=['POST'])
+@limiter.limit("30 per minute")
+def post_replenishment_decision(sku):
+    """Nhận đề xuất -> đúng một PR chờ duyệt (không tạo PO); bỏ qua -> ghi lý do."""
+    err = admin_required()
+    if err: return err
+    clean, err_msg = extract_whitelisted_fields(request.get_json(silent=True) or {},
+                                                {'Decision', 'Quantity', 'Reason', 'ClientKey'})
+    if err_msg:
+        return jsonify({'error': err_msg, 'code': 400}), 400
+
+    def work(cursor):
+        choice = clean.get('Decision')
+        if choice not in ('Accept', 'Dismiss'):
+            raise ApiError('Decision phải là Accept hoặc Dismiss', 400)
+        key = str(clean.get('ClientKey') or '').strip()
+        if not key or len(key) > 64:
+            raise ApiError('Cần ClientKey (tối đa 64 ký tự)', 400)
+        product = replenishment_product(cursor, sku)
+        supply.lock_products(cursor, [product['id']])      # hai người cùng bấm thì xếp hàng
+        cursor.execute("SELECT d.product_id, r.code AS prid FROM replenishment_decision d "
+                       "LEFT JOIN purchase_requisition r ON r.id=d.pr_id WHERE d.client_key=%s", (key,))
+        done = cursor.fetchone()
+        if done:
+            if done['product_id'] != product['id']:
+                raise ApiError('ClientKey đã dùng cho sản phẩm khác', 409)
+            return jsonify({'message': 'Đã ghi quyết định trước đó', 'PRID': done['prid']}), 200
+        item = replenishment.evaluate(cursor, product)
+        reason = str(clean.get('Reason') or '').strip()[:255] or None
+        user_id = user_id_by_username(cursor, current_identity())
+        prid, pr_pk, quantity = None, None, 0
+        if choice == 'Dismiss':
+            if not reason:
+                raise ApiError('Cần nhập Reason (lý do bỏ qua)', 400)
+        else:
+            if item['Manufactured']:
+                raise ApiError('Sản phẩm tự sản xuất: dùng trang Sản xuất (CTP) thay vì yêu cầu mua', 409)
+            if item['Status'] != 'REORDER':
+                raise ApiError('Sản phẩm không còn cần đặt thêm (có thể đã có yêu cầu mua)', 409)
+            raw = clean.get('Quantity')
+            quantity = positive_int(item['SuggestedQuantity'] if raw in (None, '') else raw, 'Quantity')
+            prid = next_code(cursor, 'PR', 'PR')
+            cursor.execute("INSERT INTO purchase_requisition (code, requested_by_user_id, status, reason) "
+                           "VALUES (%s, %s, 'Pending_Approval', %s)",
+                           (prid, user_id, reason or f'Đề xuất nhập hàng {sku}'))
+            pr_pk = cursor.lastrowid
+            cursor.execute("INSERT INTO purchase_requisition_item (pr_id, line_no, product_id, quantity) "
+                           "VALUES (%s, 1, %s, %s)", (pr_pk, product['id'], quantity))
+            audit(cursor, 'PR_CREATED', entity_type='pr', entity_id=prid, detail=f'Replenishment of {sku}')
+        cursor.execute("INSERT INTO replenishment_decision (product_id, decision, suggested_qty, quantity, reason, "
+                       "inputs, pr_id, client_key, decided_by_user_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                       (product['id'], 'Accepted' if choice == 'Accept' else 'Dismissed', item['SuggestedQuantity'],
+                        quantity, reason, json.dumps(json_safe(item), ensure_ascii=False), pr_pk, key, user_id))
+        message = f'Đã tạo yêu cầu mua {prid}' if prid else 'Đã bỏ qua đề xuất'
+        return jsonify({'message': message, 'PRID': prid}), 201
+    return run_transaction(work)
 
 
 @app.route('/api/lead-times', methods=['GET'])

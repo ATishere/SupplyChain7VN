@@ -90,6 +90,7 @@ export const NAV = [
   { id:"warehouses",icon:"🏗", label:"Kho hàng", group:"Danh mục" },
   { id:"customers", icon:"👥", label:"Khách hàng", group:"Danh mục" },
   { id:"organizations", icon:"🏢", label:"Tổ chức", group:"Danh mục" },
+  { id:"replenishment", icon:"🔁", label:"Đề xuất nhập hàng", group:"Mua hàng" },
   { id:"procurement", icon:"🧾", label:"Mua hàng (PR/PO)", group:"Mua hàng" },
   { id:"purchaseOrders", icon:"📥", label:"Nhập hàng", group:"Mua hàng" },
   { id:"rfqs",      icon:"📨", label:"Báo giá (RFQ)", group:"Mua hàng" },
