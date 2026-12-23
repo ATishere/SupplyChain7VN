@@ -1973,3 +1973,31 @@ def test_return_goes_back_to_the_issued_lot(env):
 def adm_boss(env, rid):
     r = call(env, "boss", "patch", f"/api/returns/{rid}/status", json={"Status": "Approved"})
     assert r.status_code == 200, r.get_json()
+
+
+def test_direct_po_rejects_deleted_supplier(env):
+    adm(env, "post", "/api/suppliers", json={"SupplierID": "S-GONE", "SupplierName": "NCC đã xóa",
+                                             "ContactNumber": "2", "Location": "HN"})
+    s2_product(env, "PO-GONE")
+    adm(env, "delete", "/api/suppliers/S-GONE")
+    r = call(env, "admin", "post", "/api/purchase-orders",
+             json={"SupplierID": "S-GONE", "Items": [{"ProductID": "PO-GONE", "Quantity": 1}]})
+    assert r.status_code == 400, r.get_json()
+
+
+def test_only_one_migrate_runs_at_a_time(env):
+    import migrate
+    holder, other = env["get_connection"](), env["get_connection"]()
+    try:
+        cur = holder.cursor()
+        cur.execute("SELECT GET_LOCK(%s, 0)", (migrate.LOCK_NAME,))
+        assert cur.fetchall()[0][0] == 1
+        with pytest.raises(SystemExit):
+            migrate.migrate(other, out=lambda *_: None)
+        cur.execute("SELECT RELEASE_LOCK(%s)", (migrate.LOCK_NAME,))
+        cur.fetchall()
+        cur.close()
+        assert migrate.migrate(other, out=lambda *_: None) == []
+    finally:
+        holder.close()
+        other.close()

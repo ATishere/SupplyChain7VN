@@ -3857,10 +3857,13 @@ def add_purchase_order():
         conn = get_connection()
         conn.start_transaction()
         cursor = conn.cursor(dictionary=True)
-        supplier_pk = id_of(cursor, 'supplier', supplier_code)
-        if not supplier_pk:
+        cursor.execute("SELECT id FROM supplier WHERE code=%s AND status='Active' AND deleted_at IS NULL FOR UPDATE",
+                       (supplier_code,))
+        found = cursor.fetchone()
+        if not found:
             conn.rollback()
-            return jsonify({'error': 'Nhà cung cấp không tồn tại', 'code': 400}), 400
+            return jsonify({'error': 'Nhà cung cấp không tồn tại hoặc đã ngừng hoạt động', 'code': 400}), 400
+        supplier_pk = found['id']
         warehouse_pk = None
         if warehouse_code:
             warehouse_pk = id_of(cursor, 'warehouse', warehouse_code)

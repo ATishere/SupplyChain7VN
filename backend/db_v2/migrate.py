@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 
 # "Ràng buộc không tồn tại": MariaDB, MySQL (CHECK / CONSTRAINT). Cho phép bỏ rồi tạo lại được nhiều lần.
+LOCK_NAME = "sc7_migrate"             # hai người chạy cùng lúc sẽ làm hỏng nhau
+
 MISSING_CONSTRAINT = {1091, 3821, 3940}
 DROP_CONSTRAINT = re.compile(r"ALTER\s+TABLE\s+\w+\s+DROP\s+CONSTRAINT\s+\w+", re.IGNORECASE)
 
@@ -48,7 +50,13 @@ def applied_versions(cursor):
 
 def migrate(conn, status_only=False, out=print):
     cursor = conn.cursor()
+    locked = False
     try:
+        if not status_only:
+            cursor.execute("SELECT GET_LOCK(%s, 0)", (LOCK_NAME,))
+            locked = cursor.fetchall()[0][0] == 1
+            if not locked:
+                raise SystemExit("Đang có một lần migrate khác chạy trên CSDL này.")
         cursor.execute("SELECT COUNT(*) FROM information_schema.tables "
                        "WHERE table_schema = DATABASE() AND table_name = 'app_user'")
         if not cursor.fetchone()[0]:
@@ -72,6 +80,9 @@ def migrate(conn, status_only=False, out=print):
             out("Không có migration mới.")
         return [v for v, _ in pending]
     finally:
+        if locked:
+            cursor.execute("SELECT RELEASE_LOCK(%s)", (LOCK_NAME,))
+            cursor.fetchall()
         cursor.close()
 
 
