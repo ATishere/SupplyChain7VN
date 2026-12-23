@@ -44,6 +44,9 @@ _ADMIN_ONLY = (
     'get_locations', 'create_location', 'update_location', 'create_bin_transfer',
     'set_product_tracking', 'get_lots', 'trace_lot', 'write_off_lot',
     'get_receivables', 'add_payment', 'void_payment', 'get_demand', 'get_lost_demand', 'get_lead_times',
+    'get_work_centers', 'add_work_center', 'update_work_center', 'get_recipes', 'put_recipe', 'delete_recipe',
+    'get_ctp', 'get_production_orders', 'add_production_order', 'complete_production_order',
+    'cancel_production_order', 'reschedule_production_order',
 )
 
 _SIGNED_IN = ('auth_me', 'auth_logout', 'auth_change_password')

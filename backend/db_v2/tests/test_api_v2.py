@@ -2011,10 +2011,10 @@ def test_movement_check_migration_reruns_on_existing_ledger(env):
     conn = env["get_connection"]()
     try:
         cur = conn.cursor()
-        cur.execute("DELETE FROM schema_version WHERE version = 35")
+        cur.execute("DELETE FROM schema_version WHERE version IN (35, 49)")   # 049 mở rộng cùng ràng buộc nên phải chạy sau
         conn.commit()
         cur.close()
-        assert migrate.migrate(conn, out=lambda *_: None) == [35]
+        assert migrate.migrate(conn, out=lambda *_: None) == [35, 49]
     finally:
         conn.close()
 
@@ -2170,3 +2170,174 @@ def test_p4_simulated_history_goes_through_the_app_and_stays_consistent(env, mon
     for view in ("v_stock_reconciliation", "v_reservation_reconciliation", "v_bin_reconciliation"):
         assert sql(env, f"SELECT COUNT(*) AS n FROM {view} WHERE drift<>0")[0]["n"] == 0
     assert sql(env, "SELECT COUNT(*) AS n FROM app_user WHERE username LIKE 'sim.%' AND status<>'Locked'")[0]["n"] == 0
+
+
+# ── Phase 4.4: CTP (đáp ứng bằng sản xuất) ─────────────────────────────────
+def workdays(start, count):
+    """Ngày làm việc thứ `count` (1 = ngày làm việc đầu tiên từ `start`), nghỉ Chủ nhật."""
+    day = start
+    while True:
+        if day.weekday() != 6:
+            count -= 1
+            if not count:
+                return day
+        day += timedelta(days=1)
+
+
+def plant(env, tag, minutes_per_day=60, per_unit=10, components=((1, 100),), setup=0):
+    """Một tổ máy riêng, một thành phẩm, nguyên liệu = [(định mức, tồn)]. Trả (sku, [sku nguyên liệu])."""
+    s2_product(env, f"{tag}-FG")
+    parts = []
+    for n, (per, stock) in enumerate(components, 1):
+        s2_product(env, f"{tag}-M{n}", stock)
+        parts.append((f"{tag}-M{n}", per))
+    adm(env, "post", "/api/work-centers", json={"WorkCenterID": f"WC-{tag}", "Name": tag, "WarehouseID": "W-S2A",
+                                                "MinutesPerDay": minutes_per_day})
+    adm(env, "put", f"/api/recipes/{tag}-FG", json={"WorkCenterID": f"WC-{tag}", "SetupMinutes": setup,
+                                                    "MinutesPerUnit": per_unit,
+                                                    "Items": [{"ProductID": s, "Quantity": q} for s, q in parts]})
+    return f"{tag}-FG", [s for s, _ in parts]
+
+
+def ctp(env, sku, qty, **extra):
+    query = "".join(f"&{k}={v}" for k, v in extra.items())
+    return adm(env, "get", f"/api/ctp?product_id={sku}&quantity={qty}{query}")
+
+
+def make(env, sku, qty, ok=(201,), **extra):
+    return adm(env, "post", "/api/production-orders", ok=ok, json={"ProductID": sku, "Quantity": qty, **extra})
+
+
+def stock_of(env, sku):
+    row = sql(env, "SELECT COALESCE(SUM(b.on_hand),0) AS on_hand, COALESCE(SUM(b.reserved),0) AS reserved "
+                   "FROM stock_balance b JOIN product p ON p.id=b.product_id WHERE p.sku=%s", (sku,))[0]
+    return int(row["on_hand"]), int(row["reserved"])
+
+
+def test_ctp_needs_a_recipe_and_never_relabels_atp(env):
+    s2_product(env, "CTP-PLAIN", 5)
+    body = ctp(env, "CTP-PLAIN", 8)
+    assert body["Producible"] is False and body["EarliestDate"] is None
+
+
+def test_ctp_recipe_rejects_nesting_tracked_parts_and_self(env):
+    fg, (m1,) = plant(env, "CTP-R")
+    s2_product(env, "CTP-R-TOP")
+    s2_product(env, "CTP-R-LOT")
+    adm(env, "patch", "/api/products/CTP-R-LOT/tracking", json={"Mode": "lot"})
+
+    def put(sku, part):
+        return call(env, "admin", "put", f"/api/recipes/{sku}",
+                    json={"WorkCenterID": "WC-CTP-R", "MinutesPerUnit": 1, "Items": [{"ProductID": part, "Quantity": 1}]})
+
+    assert put("CTP-R-TOP", fg).status_code == 409          # nguyên liệu không được có định mức
+    assert put(m1, "CTP-R-TOP").status_code == 409          # đang là nguyên liệu thì không có định mức riêng
+    assert put("CTP-R-TOP", "CTP-R-TOP").status_code == 400
+    assert put("CTP-R-TOP", "CTP-R-LOT").status_code == 409
+    assert call(env, "s1_mgr", "get", "/api/recipes").status_code == 403
+
+
+def test_ctp_date_follows_material_and_capacity(env):
+    today = date.today()
+    fg, (m1,) = plant(env, "CTP-D", components=((2, 4),))   # 60 phút/ngày, 10 phút/sp, 2 NL/sp
+    body = ctp(env, fg, 2)
+    assert body["Producible"] and body["ToProduce"] == 2
+    assert body["EarliestDate"] == workdays(today, 1).isoformat()
+
+    short = ctp(env, fg, 12)                                 # cần 24 NL, có 4
+    assert short["EarliestDate"] is None and short["Materials"][0]["Shortage"] == 20
+
+    due = today + timedelta(days=10)
+    po = s2_po(env, m1, 20, due.isoformat())
+    assert ctp(env, fg, 12)["EarliestDate"] == workdays(due, 2).isoformat()      # 120 phút = 2 ngày
+    later = today + timedelta(days=20)
+    adm(env, "patch", f"/api/purchase-orders/{po}/expected-date",
+        json={"ExpectedDate": later.isoformat(), "Reason": "NCC dời"})
+    assert ctp(env, fg, 12)["EarliestDate"] == workdays(later, 2).isoformat()
+
+
+def test_ctp_orders_share_capacity_and_cancel_frees_it(env):
+    today = date.today()
+    fg, _ = plant(env, "CTP-C")
+    first, second = make(env, fg, 6), make(env, fg, 6)      # mỗi lệnh đúng một ngày công
+    assert first["DueDate"] == workdays(today, 1).isoformat()
+    assert second["DueDate"] == workdays(today, 2).isoformat()
+    adm(env, "post", f"/api/production-orders/{first['ProductionOrderID']}/cancel", json={"Reason": "khách hủy"})
+    assert make(env, fg, 6)["DueDate"] == workdays(today, 1).isoformat()
+
+
+def test_ctp_materials_are_held_so_they_cannot_be_promised_twice(env):
+    fg, (m1,) = plant(env, "CTP-H", components=((5, 10),))
+    make(env, fg, 2)
+    assert stock_of(env, m1) == (10, 10)
+    assert adm(env, "get", f"/api/atp?product_id={m1}&quantity=1")["AvailableNow"] == 0
+    assert make(env, fg, 1, ok=(409,))["code"] == 409
+    order = s2_order(env, m1, 1)
+    assert status(env, order, "Accepted").status_code == 409
+    assert sql(env, "SELECT * FROM v_reservation_reconciliation WHERE drift <> 0") == []
+
+
+def test_ctp_completion_consumes_material_and_receives_goods(env):
+    fg, (m1, m2) = plant(env, "CTP-F", components=((2, 10), (1, 0)))
+    due = date.today() + timedelta(days=5)
+    po = s2_po(env, m2, 3, due.isoformat())
+    mo = make(env, fg, 3)["ProductionOrderID"]
+    assert stock_of(env, m1) == (10, 6) and stock_of(env, m2) == (0, 0)
+    assert call(env, "admin", "post", f"/api/production-orders/{mo}/complete").status_code == 409   # NL chưa về
+    assert stock_of(env, m1) == (10, 6)
+
+    adm(env, "post", f"/api/purchase-orders/{po}/receipts",
+        json={"Items": [{"ProductID": m2, "QuantityReceived": 3}], "WarehouseID": "W-S2A"})
+    adm(env, "post", f"/api/production-orders/{mo}/complete")
+    assert stock_of(env, m1) == (4, 0) and stock_of(env, m2) == (0, 0) and stock_of(env, fg) == (3, 0)
+    assert call(env, "admin", "post", f"/api/production-orders/{mo}/complete").status_code == 409
+    refs = {t["ReferenceID"] for t in adm(env, "get", "/api/inventory/transactions") if t["TransactionType"].startswith("Production")}
+    assert mo in refs
+    for view in ("v_stock_reconciliation", "v_reservation_reconciliation", "v_bin_reconciliation"):
+        assert sql(env, f"SELECT * FROM {view} WHERE drift <> 0") == []
+
+
+def test_ctp_open_production_is_supply_only_while_materials_are_on_time(env):
+    today = date.today()
+    fg, (m1,) = plant(env, "CTP-S", components=((1, 0),))
+    po = s2_po(env, m1, 4, (today + timedelta(days=3)).isoformat())
+    mo = make(env, fg, 4)
+    atp = adm(env, "get", f"/api/atp?product_id={fg}&quantity=4")
+    assert atp["EarliestDate"] == mo["DueDate"]
+    assert [s["Type"] for s in atp["Sources"]] == ["Production"]
+    again = ctp(env, fg, 4)                                   # đã có lệnh đang chạy: không cần sản xuất thêm
+    assert again["ToProduce"] == 0 and again["EarliestDate"] == mo["DueDate"]
+
+    adm(env, "patch", f"/api/purchase-orders/{po}/expected-date",
+        json={"ExpectedDate": (today + timedelta(days=30)).isoformat(), "Reason": "NCC dời"})
+    late = adm(env, "get", f"/api/atp?product_id={fg}&quantity=4")
+    assert late["EarliestDate"] is None and late["Sources"][0]["ReasonCode"] == "MATERIAL_LATE"
+    moved = adm(env, "post", f"/api/production-orders/{mo['ProductionOrderID']}/reschedule")
+    assert moved["DueDate"] == workdays(today + timedelta(days=30), 1).isoformat()
+    assert adm(env, "get", f"/api/atp?product_id={fg}&quantity=4")["EarliestDate"] == moved["DueDate"]
+
+
+@pytest.mark.parametrize("attempt", range(4))
+def test_ctp_concurrent_orders_do_not_double_book_a_work_center(env, attempt):
+    tag = f"CTP-X{attempt}"
+    first, _ = plant(env, tag)
+    s2_product(env, f"{tag}-FG2")
+    s2_product(env, f"{tag}-N", 100)
+    adm(env, "put", f"/api/recipes/{tag}-FG2", json={"WorkCenterID": f"WC-{tag}", "MinutesPerUnit": 10,
+                                                     "Items": [{"ProductID": f"{tag}-N", "Quantity": 1}]})
+    jobs = [("admin", "post", "/api/production-orders", {"ProductID": sku, "Quantity": 6})
+            for sku in (first, f"{tag}-FG2")]
+    results = _race(env, jobs)
+    assert [code for code, _ in results] == [201, 201], results
+    booked = sql(env, "SELECT l.load_date, SUM(l.minutes) AS m FROM production_load l JOIN production_order o "
+                      "ON o.id=l.production_order_id JOIN work_center w ON w.id=o.work_center_id "
+                      "WHERE w.code=%s GROUP BY l.load_date", (f"WC-{tag}",))
+    assert [int(r["m"]) for r in booked] == [60, 60]
+
+
+def test_ctp_client_key_replays_the_same_order(env):
+    fg, (m1,) = plant(env, "CTP-K")
+    first = make(env, fg, 2, ClientKey="k-1")
+    assert make(env, fg, 2, ok=(200,), ClientKey="k-1") == first
+    assert stock_of(env, m1) == (100, 2)
+    assert make(env, fg, 3, ok=(409,), ClientKey="k-1")["code"] == 409

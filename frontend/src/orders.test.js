@@ -47,8 +47,8 @@ describe("hợp đồng payload với backend", () => {
   });
 
   test("tên loại giao dịch kho khớp schema_v2.sql", () => {
-    // Migration 035 thay ràng buộc của schema gốc, nên đối chiếu với định nghĩa mới nhất.
-    const m = backend("db_v2/migrations/035_movement_bin_transfer.sql").match(/movement_type IN\s*\(([^)]*)\)/);
+    // Migration 049 thay ràng buộc của schema gốc, nên đối chiếu với định nghĩa mới nhất.
+    const m = backend("db_v2/migrations/049_movement_production.sql").match(/movement_type IN\s*\(([^)]*)\)/);
     const types = [...m[1].matchAll(/'(\w+)'/g)].map(x => x[1]);
     expect(Object.keys(TXN_VI).sort()).toEqual(types.sort());
   });

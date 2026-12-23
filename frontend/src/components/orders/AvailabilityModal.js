@@ -4,7 +4,7 @@ import { Modal, GlassInput, GlassSelect, Label, Spinner, showToast } from "../ui
 import { Tag, Notice, Facts, boxStyle, muted } from "../ui/notice";
 import { fmtDay, PROMISE_STATE } from "../../utils/promise";
 
-const sourceName = (s) => s.Type === "Stock" ? `Kho ${s.WarehouseID}` : `${s.POID}${s.LineNo ? ` · dòng ${s.LineNo}` : ""}`;
+const sourceName = (s) => s.Type === "Stock" ? `Kho ${s.WarehouseID}` : s.Type === "Production" ? `Lệnh ${s.ProductionOrderID}` : `${s.POID}${s.LineNo ? ` · dòng ${s.LineNo}` : ""}`;
 
 const sourceVerdict = (s) => {
   if (!s.Included) return { tone: "danger", label: "Không tính", why: s.Reason || s.ReasonCode };

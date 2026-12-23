@@ -61,4 +61,6 @@ export const TXN_VI = {
   OpeningBalance: "Tồn đầu kỳ",
   IssueReversal: "Hoàn kho do hủy đơn",
   BinTransfer: "Chuyển vị trí",
+  ProductionIssue: "Xuất cho sản xuất",
+  ProductionReceipt: "Nhập thành phẩm",
 };

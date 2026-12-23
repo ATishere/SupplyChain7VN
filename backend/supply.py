@@ -19,11 +19,26 @@ EXCLUDE_REASONS = {
     'OVERDUE': 'PO đã quá ngày dự kiến mà chưa nhận đủ',
     'CLOSED_SHORT': 'PO đã đóng thiếu, phần còn lại không về nữa',
     'WAREHOUSE_INACTIVE': 'Kho đã ngừng hoạt động',
+    'MATERIAL_LATE': 'Lệnh sản xuất thiếu nguyên liệu đúng ngày bắt đầu, cần xếp lại lịch',
+    'MO_OVERDUE': 'Lệnh sản xuất đã quá ngày hoàn thành mà chưa xong',
 }
 
 
+def related_products(cursor, product_ids):
+    """Thêm thành phẩm và nguyên liệu dính với các sản phẩm này qua lệnh sản xuất đang mở."""
+    ids = set(product_ids)
+    for select, key in (("o.product_id", "m.component_id"), ("m.component_id", "o.product_id")):
+        if not ids:
+            break
+        marks = ','.join(['%s'] * len(ids))
+        cursor.execute(f"SELECT DISTINCT {select} AS id FROM production_material m JOIN production_order o "
+                       f"ON o.id = m.production_order_id WHERE o.status='Open' AND {key} IN ({marks})", tuple(ids))
+        ids |= {r['id'] for r in cursor.fetchall()}
+    return sorted(ids)
+
+
 def lock_products(cursor, product_ids):
-    for pid in sorted(set(product_ids)):
+    for pid in related_products(cursor, product_ids):
         cursor.execute("INSERT INTO product_supply_lock (product_id) VALUES (%s) "
                        "ON DUPLICATE KEY UPDATE product_id = product_id", (pid,))
         cursor.execute("SELECT product_id FROM product_supply_lock WHERE product_id=%s FOR UPDATE", (pid,))
@@ -167,8 +182,39 @@ def supply_sources(cursor, product_id, today):
             pos.append({'type': 'po', 'ref': r['po_code'], 'po_item_id': r['po_item_id'], 'line_no': r['line_no'],
                         'quantity': outstanding, 'available': 0 if reason else outstanding,
                         'date': due, 'reason': reason})
+    cursor.execute("SELECT id, code, quantity, start_date, due_date FROM production_order "
+                   "WHERE product_id=%s AND status='Open'", (product_id,))
+    for r in cursor.fetchall():
+        reason = 'MO_OVERDUE' if r['due_date'] < today else (
+            'MATERIAL_LATE' if material_late(cursor, r['id'], r['start_date'], today) else None)
+        # id âm: đi chung đường với dòng PO khi ghi lời hứa mà không trùng khóa
+        pos.append({'type': 'po', 'production': True, 'ref': r['code'], 'po_item_id': -int(r['id']), 'line_no': None,
+                    'quantity': int(r['quantity']), 'available': 0 if reason else int(r['quantity']),
+                    'date': r['due_date'], 'reason': reason})
     pos.sort(key=lambda s: (s['date'] or date.max, s['po_item_id']))
     return sources + pos
+
+
+PENDING_MATERIAL_SQL = """
+    SELECT o.id, o.code, o.created_at, m.component_id,
+           m.quantity - COALESCE((SELECT SUM(r.quantity) FROM production_reservation r
+                                   WHERE r.production_order_id = o.id AND r.component_id = m.component_id), 0) AS pending
+    FROM production_material m JOIN production_order o ON o.id = m.production_order_id
+    WHERE o.status='Open'
+"""
+
+
+def material_late(cursor, mo_id, start_date, today):
+    """Phần nguyên liệu chưa giữ được có về kịp ngày bắt đầu không."""
+    cursor.execute(PENDING_MATERIAL_SQL + " AND o.id=%s", (mo_id,))
+    for r in cursor.fetchall():
+        if int(r['pending']) <= 0:
+            continue
+        sources = supply_sources(cursor, r['component_id'], today)      # nguyên liệu không có lệnh SX (một cấp)
+        ready = walk(sources, claims(cursor, r['component_id']), ('mo', mo_id), int(r['pending']), today)['date']
+        if not ready or ready > max(start_date, today):
+            return True
+    return False
 
 
 def allocate(sources, need, today):
@@ -231,6 +277,11 @@ def claims(cursor, product_id):
         if current:
             waiting.append(((rows[0]['created_at'], rows[0]['id']),
                             {'order_item_id': item_id, 'order_code': code, 'quantity': current}))
+    cursor.execute(PENDING_MATERIAL_SQL + " AND m.component_id=%s", (product_id,))
+    for r in cursor.fetchall():
+        if int(r['pending']) > 0:
+            anchored.append(((r['created_at'], 0), {'order_item_id': ('mo', r['id']), 'order_code': r['code'],
+                                                    'quantity': int(r['pending'])}))
     return [c for _, c in sorted(anchored, key=lambda x: x[0]) + sorted(waiting, key=lambda x: x[0])]
 
 
@@ -281,8 +332,8 @@ def atp(cursor, product_id, quantity, today, order_item_id=None):
     for s, q in result['taken']:
         used[id(s)] = used.get(id(s), 0) + q
     free = [s['available'] + used.get(id(s), 0) for s in sources]      # còn lại cho chính nhu cầu này
-    listed = [{'Type': 'Stock' if s['type'] == 'stock' else 'PurchaseOrder',
-               'WarehouseID' if s['type'] == 'stock' else 'POID': s['ref'],
+    listed = [{'Type': 'Stock' if s['type'] == 'stock' else 'Production' if s.get('production') else 'PurchaseOrder',
+               'WarehouseID' if s['type'] == 'stock' else 'ProductionOrderID' if s.get('production') else 'POID': s['ref'],
                'LineNo': s.get('line_no'), 'Quantity': s['quantity'], 'ClaimedByPromises': claimed.get(id(s), 0),
                'Available': a, 'Allocated': used.get(id(s), 0),
                'Date': s['date'].isoformat() if s['date'] else None,
@@ -351,6 +402,9 @@ def current_plan(cursor, product_id, today):
     parts, info = {}, {}
     for c in segments:
         item = c['order_item_id']
+        if isinstance(item, tuple):                  # nguyên liệu của lệnh SX: chiếm nguồn, không phải lời hứa
+            allocate(sources, c['quantity'], today)
+            continue
         parts.setdefault(item, []).append(allocate(sources, c['quantity'], today))
         code, qty = info.get(item, (c['order_code'], 0))
         info[item] = (code, qty + c['quantity'])
@@ -361,7 +415,7 @@ def recompute(cursor, product_ids, reason, user_id):
     """Tính lại mọi lời hứa của các sản phẩm; chỉ ghi revision khi kết quả đổi. Gọi khi ĐÃ khóa sản phẩm."""
     today = date.today()
     changed = []
-    for product_id in sorted(set(product_ids)):
+    for product_id in related_products(cursor, product_ids):
         for item_id, (order_code, quantity, new) in current_plan(cursor, product_id, today).items():
             old = latest_promise(cursor, item_id)
             if same_promise(old, product_id, quantity, new, today):

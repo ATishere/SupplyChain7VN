@@ -19,6 +19,7 @@ import access
 import bins
 import demand
 import finance
+import production
 import supply
 from core_utils import (
     to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
@@ -196,6 +197,11 @@ def handle_mysql_error(e):
 
 @app.errorhandler(finance.FinanceError)
 def handle_finance_error(e):
+    return jsonify({'error': e.message, 'code': e.status}), e.status
+
+
+@app.errorhandler(production.ProductionError)
+def handle_production_error(e):
     return jsonify({'error': e.message, 'code': e.status}), e.status
 
 
@@ -2470,8 +2476,9 @@ MOVEMENT_FROM = """
     LEFT JOIN sales_order ro ON m.reference_type='SalesOrder' AND ro.id = m.reference_id
     LEFT JOIN sales_return rr ON m.reference_type='SalesReturn' AND rr.id = m.reference_id
     LEFT JOIN stocktake_session rk ON m.reference_type='Stocktake' AND rk.id = m.reference_id
+    LEFT JOIN production_order rp ON m.reference_type='ProductionOrder' AND rp.id = m.reference_id
 """
-MOVEMENT_REF_CODE = "COALESCE(rg.code, rs.code, ro.code, rr.code, rk.code)"
+MOVEMENT_REF_CODE = "COALESCE(rg.code, rs.code, ro.code, rr.code, rk.code, rp.code)"
 MOVEMENT_COLS = f"""
     m.id AS TransactionID, m.movement_type AS TransactionType, p.sku AS ProductID,
     w.code AS WarehouseID, m.quantity_delta AS QuantityChange, m.quantity_after AS QuantityAfter,
@@ -5863,6 +5870,294 @@ def get_lead_times():
 
 
 # ══════════════════════════════════════════════════════
+#  PHASE 4.4: CTP và lệnh sản xuất
+# ══════════════════════════════════════════════════════
+
+def positive_int(value, field, minimum=1, maximum=1_000_000):
+    try:
+        number = parse_int(value)
+    except ValueError:
+        raise ApiError(f'{field} phải là số nguyên', 400)
+    if not minimum <= number <= maximum:
+        raise ApiError(f'{field} phải từ {minimum} đến {maximum}', 400)
+    return number
+
+
+def live_product(cursor, sku):
+    cursor.execute("SELECT id, sku, tracking_mode FROM product WHERE sku=%s AND deleted_at IS NULL", (sku,))
+    product = cursor.fetchone()
+    if not product:
+        raise ApiError(f'Sản phẩm không tồn tại: {sku}', 404)
+    return product
+
+
+@app.route('/api/work-centers', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_work_centers():
+    def work(cursor):
+        cursor.execute("SELECT w.code AS WorkCenterID, w.name AS Name, h.code AS WarehouseID, "
+                       "w.minutes_per_day AS MinutesPerDay FROM work_center w JOIN warehouse h ON h.id=w.warehouse_id "
+                       "ORDER BY w.code")
+        return jsonify(json_safe(cursor.fetchall()))
+    return admin_transaction(work)
+
+
+@app.route('/api/work-centers', methods=['POST'])
+@limiter.limit("20 per minute")
+def add_work_center():
+    def work(cursor):
+        data = rfq_body({'WorkCenterID', 'Name', 'WarehouseID', 'MinutesPerDay'})
+        code, name = str(data.get('WorkCenterID') or '').strip(), str(data.get('Name') or '').strip()
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,30}', code) or not name:
+            raise ApiError('WorkCenterID (chữ, số, . _ -) và Name là bắt buộc', 400)
+        minutes = positive_int(data.get('MinutesPerDay'), 'MinutesPerDay', 1, 1440)
+        warehouse = id_of(cursor, 'warehouse', str(data.get('WarehouseID') or ''))
+        if not warehouse or warehouse in supply.inactive_warehouses(cursor):
+            raise ApiError('Kho không tồn tại hoặc đã ngừng hoạt động', 400)
+        cursor.execute("SELECT 1 FROM work_center WHERE code=%s", (code,))
+        if cursor.fetchone():
+            raise ApiError('Mã tổ máy đã tồn tại', 409)
+        cursor.execute("INSERT INTO work_center (code, name, warehouse_id, minutes_per_day) VALUES (%s,%s,%s,%s)",
+                       (code, name[:150], warehouse, minutes))
+        audit(cursor, 'WORK_CENTER_CREATED', entity_type='work_center', entity_id=code)
+        return jsonify({'WorkCenterID': code}), 201
+    return admin_transaction(work)
+
+
+@app.route('/api/work-centers/<code>', methods=['PUT'])
+@limiter.limit("20 per minute")
+def update_work_center(code):
+    def work(cursor):
+        data = rfq_body({'Name', 'MinutesPerDay'})
+        name = str(data.get('Name') or '').strip()
+        if not name:
+            raise ApiError('Name là bắt buộc', 400)
+        minutes = positive_int(data.get('MinutesPerDay'), 'MinutesPerDay', 1, 1440)
+        cursor.execute("SELECT id FROM work_center WHERE code=%s FOR UPDATE", (code,))
+        row = cursor.fetchone()
+        if not row:
+            raise ApiError('Không tìm thấy tổ máy', 404)
+        cursor.execute("UPDATE work_center SET name=%s, minutes_per_day=%s WHERE id=%s", (name[:150], minutes, row['id']))
+        audit(cursor, 'WORK_CENTER_UPDATED', entity_type='work_center', entity_id=code, detail=f'Minutes={minutes}')
+        return jsonify({'WorkCenterID': code})
+    return admin_transaction(work)
+
+
+@app.route('/api/recipes', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_recipes():
+    def work(cursor):
+        cursor.execute("SELECT r.product_id, p.sku AS ProductID, p.name AS ProductName, w.code AS WorkCenterID, "
+                       "r.setup_minutes AS SetupMinutes, r.minutes_per_unit AS MinutesPerUnit FROM product_recipe r "
+                       "JOIN product p ON p.id=r.product_id JOIN work_center w ON w.id=r.work_center_id ORDER BY p.sku")
+        rows = cursor.fetchall()
+        for row in rows:
+            cursor.execute("SELECT p.sku AS ProductID, b.quantity AS Quantity FROM bom_line b "
+                           "JOIN product p ON p.id=b.component_id WHERE b.product_id=%s ORDER BY p.sku",
+                           (row.pop('product_id'),))
+            row['Items'] = cursor.fetchall()
+        return jsonify(json_safe(rows))
+    return admin_transaction(work)
+
+
+@app.route('/api/recipes/<pid>', methods=['PUT'])
+@limiter.limit("20 per minute")
+def put_recipe(pid):
+    def work(cursor):
+        data = rfq_body({'WorkCenterID', 'SetupMinutes', 'MinutesPerUnit', 'Items'})
+        setup = positive_int(data.get('SetupMinutes') or 0, 'SetupMinutes', 0, 100_000)
+        per_unit = positive_int(data.get('MinutesPerUnit'), 'MinutesPerUnit', 1, 100_000)
+        items = data.get('Items') or []
+        skus = [str(i.get('ProductID') or '') for i in items]
+        if not items or len(set(skus)) != len(skus) or pid in skus:
+            raise ApiError('Items: cần ít nhất một nguyên liệu, không trùng và không chứa chính thành phẩm', 400)
+        product = live_product(cursor, pid)
+        parts = [(live_product(cursor, sku), positive_int(i.get('Quantity'), 'Quantity')) for sku, i in zip(skus, items)]
+        supply.lock_products(cursor, [product['id'], *[p['id'] for p, _ in parts]])
+        if any(p['tracking_mode'] != 'none' for p in [product, *[p for p, _ in parts]]):
+            raise ApiError('Chưa hỗ trợ sản phẩm theo dõi lô/serial trong sản xuất', 409)
+        cursor.execute("SELECT 1 FROM bom_line WHERE component_id=%s LIMIT 1", (product['id'],))
+        if cursor.fetchone():
+            raise ApiError('Sản phẩm đang là nguyên liệu của định mức khác (chỉ hỗ trợ một cấp)', 409)
+        for part, _ in parts:
+            cursor.execute("SELECT 1 FROM product_recipe WHERE product_id=%s", (part['id'],))
+            if cursor.fetchone():
+                raise ApiError(f"Nguyên liệu {part['sku']} có định mức riêng (chỉ hỗ trợ một cấp)", 409)
+        cursor.execute("SELECT id FROM work_center WHERE code=%s", (str(data.get('WorkCenterID') or ''),))
+        center = cursor.fetchone()
+        if not center:
+            raise ApiError('Không tìm thấy tổ máy', 404)
+        cursor.execute("DELETE FROM product_recipe WHERE product_id=%s", (product['id'],))
+        cursor.execute("INSERT INTO product_recipe (product_id, work_center_id, setup_minutes, minutes_per_unit) "
+                       "VALUES (%s,%s,%s,%s)", (product['id'], center['id'], setup, per_unit))
+        for part, quantity in parts:
+            cursor.execute("INSERT INTO bom_line (product_id, component_id, quantity) VALUES (%s,%s,%s)",
+                           (product['id'], part['id'], quantity))
+        audit(cursor, 'RECIPE_SAVED', entity_type='product', entity_id=pid[:40], detail=f'{len(parts)} nguyên liệu')
+        return jsonify({'ProductID': pid})
+    return admin_transaction(work)
+
+
+@app.route('/api/recipes/<pid>', methods=['DELETE'])
+@limiter.limit("20 per minute")
+def delete_recipe(pid):
+    def work(cursor):
+        product = live_product(cursor, pid)
+        supply.lock_products(cursor, [product['id']])
+        cursor.execute("DELETE FROM product_recipe WHERE product_id=%s", (product['id'],))
+        if cursor.rowcount != 1:
+            raise ApiError('Sản phẩm chưa có định mức', 404)
+        audit(cursor, 'RECIPE_DELETED', entity_type='product', entity_id=pid[:40])
+        return jsonify({'message': 'Đã xóa định mức'})
+    return admin_transaction(work)
+
+
+@app.route('/api/ctp', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_ctp():
+    def work(cursor):
+        quantity = positive_int(request.args.get('quantity'), 'quantity')
+        try:
+            requested = optional_date(request.args.get('requested_date'), 'requested_date')
+        except ValueError as e:
+            raise ApiError(str(e), 400)
+        product = live_product(cursor, str(request.args.get('product_id') or '').strip())
+        result = production.quote(cursor, product['id'], quantity, date.today())
+        result.update({'ProductID': product['sku'], 'AsOf': date.today().isoformat(), 'RequestedDate': requested,
+                       'MeetsRequestedDate': None if not requested else
+                       bool(result['EarliestDate'] and result['EarliestDate'] <= requested)})
+        return jsonify(result)
+    return admin_transaction(work)
+
+
+@app.route('/api/production-orders', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_production_orders():
+    def work(cursor):
+        cursor.execute("""
+            SELECT o.id, o.code AS ProductionOrderID, p.sku AS ProductID, p.name AS ProductName, o.quantity AS Quantity,
+                   o.status AS Status, o.start_date AS StartDate, o.due_date AS DueDate, w.code AS WorkCenterID,
+                   s.code AS OrderID, o.close_reason AS CloseReason
+            FROM production_order o JOIN product p ON p.id=o.product_id JOIN work_center w ON w.id=o.work_center_id
+            LEFT JOIN sales_order s ON s.id=o.sales_order_id
+            ORDER BY o.status <> 'Open', o.due_date, o.id LIMIT 200
+        """)
+        rows = cursor.fetchall()
+        for row in rows:
+            mo_id = row.pop('id')
+            cursor.execute("""
+                SELECT p.sku AS ProductID, m.quantity AS Required,
+                       COALESCE((SELECT SUM(r.quantity) FROM production_reservation r
+                                  WHERE r.production_order_id=m.production_order_id
+                                    AND r.component_id=m.component_id), 0) AS Reserved
+                FROM production_material m JOIN product p ON p.id=m.component_id
+                WHERE m.production_order_id=%s ORDER BY p.sku
+            """, (mo_id,))
+            row['Materials'] = [{**m, 'Reserved': int(m['Reserved'])} for m in cursor.fetchall()]
+            row['MaterialLate'] = row['Status'] == 'Open' and supply.material_late(
+                cursor, mo_id, row['StartDate'], date.today())
+        return jsonify(json_safe(rows))
+    return admin_transaction(work)
+
+
+@app.route('/api/production-orders', methods=['POST'])
+@limiter.limit("20 per minute")
+def add_production_order():
+    def work(cursor):
+        data = rfq_body({'ProductID', 'Quantity', 'OrderID', 'ClientKey'})
+        quantity = positive_int(data.get('Quantity'), 'Quantity')
+        key = str(data.get('ClientKey') or '') or None
+        if key and not re.fullmatch(r'[A-Za-z0-9-]{1,40}', key):
+            raise ApiError('ClientKey không hợp lệ', 400)
+        product = live_product(cursor, str(data.get('ProductID') or ''))
+        plan = production.recipe(cursor, product['id'])
+        supply.lock_products(cursor, [product['id'], *[i['component_id'] for i in (plan or {}).get('items', [])]])
+        if key:
+            cursor.execute("SELECT code, product_id, quantity, due_date FROM production_order WHERE client_key=%s", (key,))
+            seen = cursor.fetchone()
+            if seen:
+                if (seen['product_id'], seen['quantity']) != (product['id'], quantity):
+                    raise ApiError('ClientKey đã dùng cho lệnh khác', 409)
+                return jsonify(json_safe({'ProductionOrderID': seen['code'], 'DueDate': seen['due_date']}))
+        sales_order = None
+        if data.get('OrderID'):
+            cursor.execute("SELECT o.id FROM sales_order o JOIN sales_order_item i ON i.order_id=o.id "
+                           "WHERE o.code=%s AND i.product_id=%s AND o.status IN ('Pending','Accepted','Processing') "
+                           "LIMIT 1", (str(data['OrderID']), product['id']))
+            found = cursor.fetchone()
+            if not found:
+                raise ApiError('Đơn hàng không tồn tại, đã đóng hoặc không có sản phẩm này', 400)
+            sales_order = found['id']
+        code = next_code(cursor, 'MO', 'MO')
+        user_id = user_id_by_username(cursor, current_identity())
+        _, due = production.create(cursor, product['id'], quantity, code, user_id, sales_order, key, date.today())
+        supply.recompute(cursor, [product['id'], *[i['component_id'] for i in plan['items']]],
+                         f'Tạo lệnh sản xuất {code}', user_id)
+        audit(cursor, 'PRODUCTION_CREATED', entity_type='production_order', entity_id=code, to_status='Open')
+        return jsonify(json_safe({'ProductionOrderID': code, 'DueDate': due})), 201
+    return admin_transaction(work)
+
+
+def _locked_production(cursor, code):
+    order, products = production.open_order(cursor, code)
+    supply.lock_products(cursor, products)
+    return order, products, user_id_by_username(cursor, current_identity())
+
+
+@app.route('/api/production-orders/<code>/complete', methods=['POST'])
+@limiter.limit("20 per minute")
+def complete_production_order(code):
+    def work(cursor):
+        order, products, user_id = _locked_production(cursor, code)
+        if order['wh_deleted'] or order['wh_status'] != 'Active':
+            raise ApiError('Kho của tổ máy đã ngừng hoạt động', 409)
+        if production.reserve_materials(cursor, order['id'], date.today()):
+            raise ApiError('Chưa đủ nguyên liệu trong kho để hoàn thành lệnh', 409)
+        held = production.reservations(cursor, order['id'])
+        production.close(cursor, order, 'Completed', None)
+        for row in held:
+            production.release(cursor, row)
+            stock_change(cursor, row['component_id'], row['warehouse_id'], -int(row['quantity']), 'ProductionIssue',
+                         'ProductionOrder', order['id'], code, user_id)
+        stock_change(cursor, order['product_id'], order['warehouse_id'], int(order['quantity']), 'ProductionReceipt',
+                     'ProductionOrder', order['id'], code, user_id)
+        supply.recompute(cursor, products, f'Hoàn thành lệnh sản xuất {code}', user_id)
+        audit(cursor, 'PRODUCTION_COMPLETED', entity_type='production_order', entity_id=code,
+              from_status='Open', to_status='Completed')
+        return jsonify({'message': 'Đã hoàn thành', 'Status': 'Completed'})
+    return admin_transaction(work)
+
+
+@app.route('/api/production-orders/<code>/cancel', methods=['POST'])
+@limiter.limit("20 per minute")
+def cancel_production_order(code):
+    def work(cursor):
+        reason = required_reason(rfq_body({'Reason'}))
+        order, products, user_id = _locked_production(cursor, code)
+        held = production.reservations(cursor, order['id'])
+        production.close(cursor, order, 'Cancelled', reason)
+        for row in held:
+            production.release(cursor, row)
+        supply.recompute(cursor, products, f'Hủy lệnh sản xuất {code}', user_id)
+        audit(cursor, 'PRODUCTION_CANCELLED', entity_type='production_order', entity_id=code,
+              from_status='Open', to_status='Cancelled', detail=reason)
+        return jsonify({'message': 'Đã hủy', 'Status': 'Cancelled'})
+    return admin_transaction(work)
+
+
+@app.route('/api/production-orders/<code>/reschedule', methods=['POST'])
+@limiter.limit("20 per minute")
+def reschedule_production_order(code):
+    def work(cursor):
+        order, products, user_id = _locked_production(cursor, code)
+        due = production.reschedule(cursor, order, date.today())
+        supply.recompute(cursor, products, f'Xếp lại lịch {code}', user_id)
+        audit(cursor, 'PRODUCTION_RESCHEDULED', entity_type='production_order', entity_id=code, detail=f'Due={due}')
+        return jsonify(json_safe({'ProductionOrderID': code, 'DueDate': due}))
+    return admin_transaction(work)
+
+
+# ══════════════════════════════════════════════════════
 #  Phase 3.4: vị trí trong kho (bin)
 # ══════════════════════════════════════════════════════
 
@@ -6069,6 +6364,11 @@ def set_product_tracking(pid):
         if not product_pk:
             raise ApiError('Không tìm thấy sản phẩm', 404)
         supply.lock_products(cursor, [product_pk])
+        if mode != 'none':
+            cursor.execute("SELECT 1 FROM product_recipe WHERE product_id=%s UNION ALL "
+                           "SELECT 1 FROM bom_line WHERE component_id=%s LIMIT 1", (product_pk, product_pk))
+            if cursor.fetchone():
+                raise ApiError('Sản phẩm đang nằm trong định mức sản xuất: chưa hỗ trợ lô/serial', 409)
         cursor.execute("SELECT on_hand FROM stock_balance WHERE product_id=%s FOR UPDATE", (product_pk,))
         if any(int(r['on_hand']) for r in cursor.fetchall()):
             raise ApiError('Chỉ đổi cách theo dõi khi sản phẩm không còn tồn kho', 409)
