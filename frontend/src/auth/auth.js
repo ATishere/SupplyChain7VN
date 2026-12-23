@@ -96,6 +96,7 @@ export const NAV = [
   { id:"cpr",       icon:"📝", label:"Yêu cầu KH (CPR)", group:"Bán hàng" },
   { id:"orders",    icon:"🛒", label:"Đơn hàng", group:"Bán hàng" },
   { id:"returns",   icon:"↩",  label:"Trả hàng", group:"Bán hàng" },
+  { id:"receivables", icon:"💰", label:"Công nợ phải thu", group:"Bán hàng" },
   { id:"inventory", icon:"📋", label:"Tồn kho", group:"Kho" },
   { id:"stocktake", icon:"🧮", label:"Kiểm kê", group:"Kho" },
   { id:"ledger",    icon:"📚", label:"Sổ kho", group:"Kho" },

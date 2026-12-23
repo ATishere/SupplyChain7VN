@@ -36,6 +36,8 @@ import { AvailabilityModal } from "./components/orders/AvailabilityModal";
 import { PromiseModal } from "./components/orders/PromiseModal";
 import { ShipmentModal } from "./components/orders/ShipmentModal";
 import { LocationModal } from "./components/warehouses/LocationModal";
+import { Receivables } from "./components/finance/Receivables";
+import { RejectModal } from "./components/orders/RejectModal";
 import { LotsModal, TrackingModal, LotTextarea, isTracked, parseLots, lotHint } from "./components/warehouses/Lots";
 import { PoScheduleModal } from "./components/purchasing/PoScheduleModal";
 import { Tag } from "./components/ui/notice";
@@ -1138,12 +1140,15 @@ const Orders = ({ refreshPending, role, userId }) => {
     } catch (e) { showToast(e.message || 'Lưu đơn hàng thất bại.', 'error'); }
   };
 
-  const updateStatus = async (oid, status) => {
-    const warning = status === "Cancelled" ? `Hủy đơn ${oid}? Phần hàng đang giữ sẽ được nhả (hàng đã xuất sẽ được hoàn kho) và hóa đơn bị hủy.`
-      : status === "Rejected" ? `Từ chối đơn ${oid}?` : null;
+  const [rejecting, setRejecting] = useState(null);
+
+  const updateStatus = async (oid, status, reason) => {
+    if (status === "Rejected" && !reason) { setRejecting(oid); return; }
+    const warning = status === "Cancelled" ? `Hủy đơn ${oid}? Phần hàng đang giữ sẽ được nhả (hàng đã xuất sẽ được hoàn kho) và hóa đơn bị hủy.` : null;
     if (warning && !await askConfirm(warning, { danger: true })) return;
+    setRejecting(null);
     try {
-      await apiPatch(`/orders/${oid}/status`, { Status: status });
+      await apiPatch(`/orders/${oid}/status`, { Status: status, ...reason });
       showToast(`Đơn ${oid}: ${STATUS_VI[status] || status}!`);
       load();
     } catch (e) {
@@ -1421,6 +1426,8 @@ const Orders = ({ refreshPending, role, userId }) => {
         <ReturnModal order={returnTarget} onClose={()=>setReturnTarget(null)} onSubmitted={()=>setReturnTarget(null)} />
       )}
 
+      {rejecting && <RejectModal orderId={rejecting} onClose={() => setRejecting(null)}
+        onReject={reason => updateStatus(rejecting, "Rejected", reason)} />}
       {availability && (
         <AvailabilityModal order={availability.order} notice={availability.notice} products={products}
           onClose={()=>setAvailability(null)} onChanged={resetPromiseStates} />
@@ -2744,7 +2751,7 @@ const PAGES = {
   cpr:CustomerRequests, organizations:Organizations, users:Accounts,
   orgDashboard:OrgDashboard, orgProfile:OrgProfile, orgCatalog:OrgCatalog,
   orgRequests:OrgRequests, orgMembers:OrgMembers,
-  supplierOrders:SupplierOrders, supplierRfqs:SupplierRfqs, rfqs:Rfqs,
+  supplierOrders:SupplierOrders, supplierRfqs:SupplierRfqs, rfqs:Rfqs, receivables:Receivables,
 };
 
 export default function App() {

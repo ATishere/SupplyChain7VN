@@ -2017,3 +2017,156 @@ def test_movement_check_migration_reruns_on_existing_ledger(env):
         assert migrate.migrate(conn, out=lambda *_: None) == [35]
     finally:
         conn.close()
+
+
+# ── Phase 4.0: thu tiền, lý do từ chối, nhu cầu, lead time ──────────────────
+def _invoice(env, order):
+    return next(r for r in adm(env, "get", "/api/receivables") if r["OrderID"] == order)
+
+
+def _pay(env, invoice, amount, key, who="admin", **extra):
+    return call(env, who, "post", f"/api/invoices/{invoice}/payments",
+                json={"Amount": amount, "Method": "BANK_TRANSFER", "ClientKey": key, **extra})
+
+
+def test_p4_payments_partial_replay_void_and_cancel_guard(env):
+    order = _accepted(env, "P4-PAY", 10)
+    inv = _invoice(env, order)
+    number, total = inv["InvoiceNo"], inv["Receivable"]
+    assert total > 0 and inv["Paid"] == 0 and inv["Outstanding"] == total
+    assert _pay(env, number, total + 1, "k-over").status_code == 409
+    assert _pay(env, number, 0, "k-zero").status_code == 400
+    assert _pay(env, number, 1000, "k1", who="org").status_code == 403
+    assert call(env, "org", "get", "/api/receivables").status_code == 403
+    first = _pay(env, number, 1000, "k1", ReferenceNo="FT001")
+    assert first.status_code == 201, first.get_json()
+    replay = _pay(env, number, 1000, "k1")                      # bấm hai lần / mạng gửi lại
+    assert replay.status_code == 200 and replay.get_json()["PaymentID"] == first.get_json()["PaymentID"]
+    assert _pay(env, number, 2000, "k1").status_code == 409     # cùng khóa, khác số tiền
+    assert _invoice(env, order)["Paid"] == 1000 and _invoice(env, order)["Outstanding"] == total - 1000
+    assert status(env, order, "Cancelled").status_code == 409   # còn tiền đã thu thì không hủy được
+    pid = first.get_json()["PaymentID"]
+    void = lambda **body: call(env, "admin", "post", f"/api/payments/{pid}/void", json=body)
+    assert void().status_code == 400
+    assert void(Reason="ghi nhầm").status_code == 200
+    assert void(Reason="lại").status_code == 409
+    assert _invoice(env, order)["Outstanding"] == total
+    assert status(env, order, "Cancelled").status_code == 200
+    assert _pay(env, number, 1000, "k2").status_code == 409     # hóa đơn đã hủy
+
+
+def test_p4_two_full_payments_at_once_only_one_wins(env):
+    order = _accepted(env, "P4-RACE", 3)
+    inv = _invoice(env, order)
+    jobs = [("admin", "post", f"/api/invoices/{inv['InvoiceNo']}/payments",
+             {"Amount": inv["Receivable"], "Method": "CASH", "ClientKey": f"race-{i}"}) for i in range(4)]
+    codes = sorted(code for code, _ in _race(env, jobs))
+    assert codes.count(201) == 1 and set(codes) <= {201, 409}, codes
+    assert _invoice(env, order)["Outstanding"] == 0
+
+
+def test_p4_close_short_reduces_receivable_and_never_below_paid(env):
+    order = _accepted(env, "P4-SHORT", 10)
+    inv = _invoice(env, order)
+    _dispatch(env, _plan(env, order, 4).get_json()["ShipmentID"])
+    paid = _pay(env, inv["InvoiceNo"], inv["Receivable"], "short-full").get_json()["PaymentID"]
+    close = lambda: call(env, "admin", "post", f"/api/orders/{order}/close-short", json={"Reason": "bỏ phần còn lại"})
+    assert close().status_code == 409                            # đã thu nhiều hơn số còn phải thu
+    adm(env, "post", f"/api/payments/{paid}/void", json={"Reason": "thu lại sau"})
+    closed = close()
+    assert closed.status_code == 200, closed.get_json()
+    after = _invoice(env, order)
+    assert after["Receivable"] == pytest.approx(inv["Receivable"] - closed.get_json()["ReducedTotal"])
+
+
+def test_p4_rejection_reason_is_structured(env):
+    s2_product(env, "P4-REJ", 0)
+    order = s2_order(env, "P4-REJ", 5)
+    reject = lambda **body: call(env, "boss", "patch", f"/api/orders/{order}/status",
+                                 json={"Status": "Rejected", **body})
+    assert reject(ReasonCode="BAD").status_code == 400
+    assert reject(ReasonCode="OUT_OF_STOCK", Reason="hết hàng").status_code == 200
+    lost = [r for r in adm(env, "get", "/api/demand/lost") if r["OrderID"] == order]
+    assert lost == [{"OrderID": order, "ProductID": "P4-REJ", "Quantity": 5, "OrderDate": date.today().isoformat(),
+                     "ReasonCode": "OUT_OF_STOCK", "Note": "hết hàng"}]
+
+
+def test_p4_demand_counts_only_committed_orders_by_week(env):
+    s2_product(env, "P4-DEM", 20)
+    kept = s2_order(env, "P4-DEM", 3)
+    cancelled = s2_order(env, "P4-DEM", 4)
+    s2_order(env, "P4-DEM", 5)                                   # còn chờ duyệt
+    for order in (kept, cancelled):
+        assert status(env, order, "Accepted").status_code == 200
+    assert status(env, cancelled, "Cancelled").status_code == 200
+    body = adm(env, "get", "/api/demand?ProductID=P4-DEM&Weeks=4")
+    assert [w["Quantity"] for w in body["Weeks"]] == [0, 0, 0, 3]
+    monday = date.today() - timedelta(days=date.today().weekday())
+    assert body["Weeks"][-1]["WeekStart"] == monday.isoformat()
+    assert call(env, "admin", "get", "/api/demand?ProductID=P4-DEM&Weeks=999").status_code == 400
+    assert call(env, "admin", "get", "/api/demand?ProductID=NOPE").status_code == 404
+    assert call(env, "org", "get", "/api/demand?ProductID=P4-DEM").status_code == 403
+
+
+def test_p4_demand_is_dated_by_the_day_the_customer_needs_it(env):
+    s2_product(env, "P4-NEED", 20)
+    monday = date.today() - timedelta(days=date.today().weekday())
+    order = s2_order(env, "P4-NEED", 2, OrderDate=(monday - timedelta(days=21)).isoformat(),
+                     RequestedDate=(monday - timedelta(days=7)).isoformat())
+    assert status(env, order, "Accepted").status_code == 200
+    body = adm(env, "get", "/api/demand?ProductID=P4-NEED&Weeks=4")
+    assert [w["Quantity"] for w in body["Weeks"]] == [0, 0, 2, 0]
+
+
+def test_p4_lead_time_uses_only_fully_received_lines(env):
+    s2_product(env, "P4-LT", 0)
+    part, full = s2_po(env, "P4-LT", 10), s2_po(env, "P4-LT", 6)
+    for po, qty in ((part, 4), (full, 6)):
+        adm(env, "post", f"/api/purchase-orders/{po}/receipts",
+            json={"Items": [{"ProductID": "P4-LT", "QuantityReceived": qty}]})
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE purchase_order SET sent_at = sent_at - INTERVAL 9 DAY WHERE code=%s", (full,))
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    row = next(r for r in adm(env, "get", "/api/lead-times") if r["ProductID"] == "P4-LT")
+    assert (row["SupplierID"], row["Samples"], row["AverageDays"], row["MinDays"], row["MaxDays"]) == \
+        ("S-S2", 1, 9, 9, 9)
+
+
+def test_p4_purge_expired_tokens(env):
+    import jobs
+    conn = env["get_connection"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO revoked_token (jti, expires_at) VALUES ('p4-old', '2000-01-01'), "
+                    "('p4-new', '2999-01-01')")
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+    assert jobs.purge_tokens() >= 1
+    assert [r["jti"] for r in sql(env, "SELECT jti FROM revoked_token WHERE jti LIKE 'p4-%'")] == ["p4-new"]
+
+
+def test_p4_logout_stores_token_expiry(env):
+    token = login(env, "admin", ADMIN_PW).get_json()["access_token"]
+    before = sql(env, "SELECT COUNT(*) AS n FROM revoked_token WHERE expires_at > UTC_TIMESTAMP() "
+                      "AND expires_at < '2999-01-01'")[0]["n"]
+    assert env["client"].post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    assert sql(env, "SELECT COUNT(*) AS n FROM revoked_token WHERE expires_at > UTC_TIMESTAMP() "
+                    "AND expires_at < '2999-01-01'")[0]["n"] == before + 1
+
+
+def test_p4_simulated_history_goes_through_the_app_and_stays_consistent(env, monkeypatch):
+    import seed_simulated_sales as sim
+    monkeypatch.setenv("DB_HOST", "127.0.0.1")
+    sim.main(["--weeks", "4", "--seed", "3"])
+    assert sql(env, "SELECT COUNT(*) AS n FROM sales_order o JOIN customer c ON c.id=o.customer_id "
+                    "WHERE c.code='SIM-C1' AND o.order_date < CURDATE()")[0]["n"] > 0
+    for view in ("v_stock_reconciliation", "v_reservation_reconciliation", "v_bin_reconciliation"):
+        assert sql(env, f"SELECT COUNT(*) AS n FROM {view} WHERE drift<>0")[0]["n"] == 0
+    assert sql(env, "SELECT COUNT(*) AS n FROM app_user WHERE username LIKE 'sim.%' AND status<>'Locked'")[0]["n"] == 0

@@ -43,6 +43,7 @@ _ADMIN_ONLY = (
     'create_shipment', 'update_shipment_status', 'close_order_short',
     'get_locations', 'create_location', 'update_location', 'create_bin_transfer',
     'set_product_tracking', 'get_lots', 'trace_lot', 'write_off_lot',
+    'get_receivables', 'add_payment', 'void_payment', 'get_demand', 'get_lost_demand', 'get_lead_times',
 )
 
 _SIGNED_IN = ('auth_me', 'auth_logout', 'auth_change_password')

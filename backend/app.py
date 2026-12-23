@@ -17,6 +17,8 @@ from mysql.connector import IntegrityError, errorcode
 from db import get_connection
 import access
 import bins
+import demand
+import finance
 import supply
 from core_utils import (
     to_money, parse_vat_rate, calc_line_bill, calc_vat, calc_refund,
@@ -192,6 +194,11 @@ def handle_mysql_error(e):
     # Never leak table names, query fragments or column names to client
     return jsonify({'error': 'Database operation failed', 'code': 500}), 500
 
+@app.errorhandler(finance.FinanceError)
+def handle_finance_error(e):
+    return jsonify({'error': e.message, 'code': e.status}), e.status
+
+
 @app.errorhandler(bins.BinError)
 def handle_bin_error(e):
     return jsonify({'error': str(e), 'code': 409}), 409
@@ -232,6 +239,12 @@ def handle_unexpected_error(e):
 # ══════════════════════════════════════════════════════
 
 PUBLIC_PATHS = {"/api/auth/login", "/api/auth/customer-login", "/api/health"}
+
+
+def _jwt_expiry_utc(claims):
+    """Hạn của token (UTC, không múi giờ) để `jobs.py purge-tokens` biết lúc nào xóa được."""
+    exp = (claims or {}).get("exp")
+    return datetime.fromtimestamp(int(exp), timezone.utc).replace(tzinfo=None) if exp else None
 
 
 def _jwt_iat_naive_utc(claims):
@@ -927,7 +940,8 @@ def auth_logout():
         _BLACKLISTED_JTIS.add(jti)
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("INSERT IGNORE INTO revoked_token (jti) VALUES (%s)", (jti,))
+        cursor.execute("INSERT IGNORE INTO revoked_token (jti, expires_at) VALUES (%s, %s)",
+                       (jti, _jwt_expiry_utc(jwt_data)))
         audit(cursor, 'LOGOUT', entity_type='user', entity_id=str(jwt_data.get('sub'))[:40])
         conn.commit()
         cursor.close()
@@ -976,7 +990,8 @@ def auth_change_password():
         jti = claims.get('jti')
         if jti:
             _BLACKLISTED_JTIS.add(jti)
-            cursor.execute("INSERT IGNORE INTO revoked_token (jti) VALUES (%s)", (jti,))
+            cursor.execute("INSERT IGNORE INTO revoked_token (jti, expires_at) VALUES (%s, %s)",
+                           (jti, _jwt_expiry_utc(claims)))
         audit(cursor, 'PASSWORD_CHANGED', entity_type='user', entity_id=str(username)[:40])
         conn.commit()
         invalidate_account_cache(username)
@@ -3329,7 +3344,7 @@ def update_order_status(oid):
     d = request.get_json(silent=True) or {}
 
     # Mass Assignment Whitelist check for PATCH
-    allowed_patch_fields = {'Status'}
+    allowed_patch_fields = {'Status', 'ReasonCode', 'Reason'} if d.get('Status') == 'Rejected' else {'Status'}
     extra_fields = set(d.keys()) - allowed_patch_fields
     if extra_fields:
         return jsonify({
@@ -3341,6 +3356,10 @@ def update_order_status(oid):
     if new_status not in ('Accepted', 'Pending', 'Processing', 'Completed', 'Rejected', 'Cancelled'):
         return jsonify({'error': 'Trạng thái không hợp lệ (Pending/Accepted/Processing/Completed/Rejected/Cancelled)', 'code': 400}), 400
 
+    reason_code = str(d.get('ReasonCode') or 'OTHER')
+    reject_note = str(d.get('Reason') or '').strip()[:255] or None
+    if new_status == 'Rejected' and reason_code not in demand.REJECT_CODES:
+        return jsonify({'error': 'ReasonCode không hợp lệ: ' + '/'.join(demand.REJECT_CODES), 'code': 400}), 400
     # Phân quyền: khách hàng/tổ chức chỉ được hủy đơn của chính mình
     if role not in ('admin', 'customer', 'org_manager', 'org_staff'):
         return jsonify({'error': 'Forbidden: Không có quyền thao tác đơn hàng', 'code': 403}), 403
@@ -3411,6 +3430,9 @@ def update_order_status(oid):
             conn.rollback()
             return jsonify({'error': 'Còn đợt giao đang mở: xuất kho hoặc hủy các đợt đó trước', 'code': 409}), 409
         if new_status == 'Cancelled':
+            if finance.paid_for_order(cursor, order['id']) > 0:
+                conn.rollback()
+                return jsonify({'error': 'Đơn đã thu tiền: hủy các bút toán thu trước khi hủy đơn', 'code': 409}), 409
             cancel_open_shipments(cursor, order['id'], user_id, 'Đơn bị hủy')
         # Hủy đơn đã duyệt: nhả phần đang giữ; đơn cũ (đã trừ kho lúc duyệt) thì hoàn đúng kho theo sổ kho.
         if new_status == 'Cancelled' and order['Status'] in ('Accepted', 'Processing'):
@@ -3444,6 +3466,9 @@ def update_order_status(oid):
             ship_reserved_order(cursor, order['id'], oid, user_id)
 
         cursor.execute("UPDATE sales_order SET status=%s WHERE id=%s", (new_status, order['id']))
+        if new_status == 'Rejected':
+            cursor.execute("INSERT INTO sales_order_rejection (order_id, reason_code, note, rejected_by_user_id) "
+                           "VALUES (%s, %s, %s, %s)", (order['id'], reason_code, reject_note, user_id))
         affected = []
         if new_status in ('Accepted', 'Cancelled', 'Rejected'):
             verb = {'Accepted': 'được duyệt và giữ hàng', 'Cancelled': 'bị hủy', 'Rejected': 'bị từ chối'}[new_status]
@@ -5754,6 +5779,11 @@ def close_order_short(oid):
                 share = lambda amount: (amount * missing / r['quantity']).quantize(Decimal('0.01'),
                                                                                   rounding=ROUND_HALF_UP)
                 subtotal, vat = subtotal + share(r['line_net']), vat + share(r['vat_amount'])
+        paid = finance.paid_for_order(cursor, order['id'])
+        cursor.execute("SELECT grand_total FROM sales_invoice WHERE order_id=%s", (order['id'],))
+        invoice = cursor.fetchone()
+        if invoice and paid > invoice['grand_total'] - subtotal - vat:
+            raise ApiError('Đã thu nhiều hơn số còn phải thu sau khi đóng: hủy bớt bút toán thu trước', 409)
         cursor.execute("INSERT INTO sales_order_closure (order_id, reason, reduced_subtotal, reduced_vat, "
                        "closed_by_user_id) VALUES (%s, %s, %s, %s, %s)", (order['id'], reason, subtotal, vat, user_id))
         cursor.execute("UPDATE sales_order SET status='Completed' WHERE id=%s", (order['id'],))
@@ -5763,6 +5793,73 @@ def close_order_short(oid):
         return jsonify({'message': 'Đã đóng phần còn lại của đơn', 'OrderID': oid,
                         'ReducedTotal': float(subtotal + vat), 'AffectedPromises': affected})
     return admin_transaction(work)
+
+
+# ══════════════════════════════════════════════════════
+#  Phase 4.0: thu tiền và dữ liệu phân tích
+# ══════════════════════════════════════════════════════
+
+@app.route('/api/receivables', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_receivables():
+    return admin_transaction(lambda cursor: jsonify(json_safe(finance.receivables(cursor))))
+
+
+@app.route('/api/invoices/<invoice_no>/payments', methods=['POST'])
+@limiter.limit("60 per minute")
+def add_payment(invoice_no):
+    def work(cursor):
+        data = rfq_body({'Amount', 'Method', 'ClientKey', 'ReferenceNo'})
+        amount = finance.parse_amount(data.get('Amount'))
+        client_key = str(data.get('ClientKey') or '').strip()
+        if not re.fullmatch(r'[A-Za-z0-9-]{1,40}', client_key):
+            raise ApiError('Cần ClientKey (1-40 ký tự chữ, số, gạch ngang) để chống ghi trùng', 400)
+        payment_id, created = finance.record_payment(
+            cursor, invoice_no, amount, str(data.get('Method') or ''), client_key,
+            str(data.get('ReferenceNo') or '').strip()[:60] or None, user_id_by_username(cursor, current_identity()))
+        if created:
+            audit(cursor, 'PAYMENT_RECORDED', entity_type='invoice', entity_id=invoice_no,
+                  detail=f'Amount={amount} Payment={payment_id}')
+        return jsonify({'PaymentID': payment_id}), 201 if created else 200
+    return admin_transaction(work)
+
+
+@app.route('/api/payments/<int:payment_id>/void', methods=['POST'])
+@limiter.limit("30 per minute")
+def void_payment(payment_id):
+    def work(cursor):
+        reason = required_reason(rfq_body({'Reason'}))
+        finance.void_payment(cursor, payment_id, reason, user_id_by_username(cursor, current_identity()))
+        audit(cursor, 'PAYMENT_VOIDED', entity_type='payment', entity_id=str(payment_id), detail=reason)
+        return jsonify({'message': 'Đã hủy bút toán thu'})
+    return admin_transaction(work)
+
+
+@app.route('/api/demand', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_demand():
+    def work(cursor):
+        weeks = request.args.get('Weeks', '26')
+        if not re.fullmatch(r'[0-9]{1,3}', weeks) or not 1 <= int(weeks) <= 156:
+            raise ApiError('Weeks phải từ 1 đến 156', 400)
+        cursor.execute("SELECT id FROM product WHERE sku=%s", (request.args.get('ProductID', ''),))
+        product = cursor.fetchone()
+        if not product:
+            raise ApiError('Không tìm thấy sản phẩm', 404)
+        return jsonify(json_safe({'Weeks': demand.weekly(cursor, product['id'], int(weeks))}))
+    return admin_transaction(work)
+
+
+@app.route('/api/demand/lost', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_lost_demand():
+    return admin_transaction(lambda cursor: jsonify(json_safe(demand.lost(cursor))))
+
+
+@app.route('/api/lead-times', methods=['GET'])
+@limiter.limit("60 per minute")
+def get_lead_times():
+    return admin_transaction(lambda cursor: jsonify(json_safe(demand.lead_times(cursor))))
 
 
 # ══════════════════════════════════════════════════════
