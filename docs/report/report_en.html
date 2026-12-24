@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Group 6 - Building a Supply Chain and Inventory Management System</title>
+<style>
+@page { size: A4; margin: 2.5cm 2.3cm 2.5cm 2.8cm; }
+html, body { font-family: "Times New Roman", Times, serif; font-size: 12pt; line-height: 1.65; color: #000; }
+h1 { font-size: 17pt; text-transform: uppercase; margin: 0 0 14pt 0; page-break-after: avoid; }
+h2 { font-size: 14pt; margin: 18pt 0 8pt 0; page-break-after: avoid; }
+h3 { font-size: 12.5pt; margin: 12pt 0 6pt 0; page-break-after: avoid; }
+p { margin: 0 0 8pt 0; text-align: justify; }
+.chapter { page-break-before: always; }
+.cover { text-align: center; padding-top: 60pt; }
+.cover .uni { font-size: 13pt; font-weight: bold; }
+.cover .title { font-size: 20pt; font-weight: bold; margin: 70pt 20pt 40pt 20pt; line-height: 1.3; }
+.cover .meta { font-size: 12.5pt; line-height: 1.9; }
+table { border-collapse: collapse; width: 100%; margin: 6pt 0 12pt 0; font-size: 10.5pt; page-break-inside: auto; }
+th, td { border: 1px solid #000; padding: 4pt 5pt; vertical-align: top; text-align: left; }
+th { background: #e8e8e8; }
+tr { page-break-inside: avoid; }
+figure { margin: 10pt 0 14pt 0; text-align: center; page-break-inside: avoid; }
+figure img { max-width: 100%; border: 0.5pt solid #999; }
+figcaption { font-size: 10.5pt; font-style: italic; margin-top: 4pt; }
+.todo { background: #fff4c2; border: 1px dashed #b08a00; padding: 5pt 7pt; font-size: 10.5pt; margin: 8pt 0; }
+ul, ol { margin: 0 0 8pt 0; padding-left: 22pt; }
+li { margin-bottom: 3pt; }
+pre { font-family: Consolas, monospace; font-size: 9.5pt; background: #f4f4f4; padding: 6pt; white-space: pre-wrap; border: 0.5pt solid #bbb; }
+.toc li { margin-bottom: 5pt; }
+.small { font-size: 10.5pt; }
+</style>
+</head>
+<body>
+
+<!-- COVER -->
+<div class="cover">
+  <div class="uni">VIETNAM NATIONAL UNIVERSITY, HANOI<br>INTERNATIONAL SCHOOL</div>
+  <div class="title">Building a Supply Chain and Inventory Management System</div>
+  <div class="meta">
+    Group 6<br><br>
+    Group leader: [Full name, student ID]<br>
+    Members: [Full name, student ID] · [Full name, student ID] · [Full name, student ID] · [Full name, student ID] · [Full name, student ID]<br><br>
+    Course: [Course name] · Instructor: [Name]<br>
+    Hanoi, [Month Year]
+  </div>
+</div>
+
+<!-- TABLE OF CONTENTS -->
+<div class="chapter">
+<h1>Table of contents</h1>
+<ul class="toc">
+  <li>Chapter 1. Introduction</li>
+  <li>Chapter 2. Background</li>
+  <li>Chapter 3. Requirement Analysis</li>
+  <li>Chapter 4. Design</li>
+  <li>Chapter 5. Implementation</li>
+  <li>Chapter 6. Conclusion</li>
+  <li>References</li>
+</ul>
+<div class="todo">Page numbers and the list of figures and tables should be generated in Word or Google Docs before submission.</div>
+</div>
+
+<!-- CHAPTER 1 -->
+<div class="chapter">
+<h1>Chapter 1. Introduction</h1>
+
+<h2>1.1 Context and topic</h2>
+<p>A supply chain is the network of companies, people and activities that moves a product from the supplier to the final customer. In a business-to-business (B2B) company, this network includes purchasing raw goods, storing them in warehouses, selling them to other companies and collecting payment. Small and medium companies often run these steps with spreadsheets, paper orders and separate tools. Because the data is not connected, the company does not know how much stock it really has. It may promise a delivery date that the warehouse cannot meet. It may also buy goods that nobody approved.</p>
+<p>Our topic is the <i>Building a Supply Chain and Inventory Management System</i>. The system connects four kinds of users: internal staff, customers, suppliers and the staff of customer organizations. Each kind of user sees only the screens and data that they need. The core of the system is inventory. It tracks stock by warehouse, location, lot and expiry date. It also checks whether an order can be promised, and it records every stock change in a ledger.</p>
+
+<h2>1.2 Similar systems and their limitations</h2>
+<p>Several well-known systems solve parts of this problem. We studied three of them. [TODO: check each system on its official website and add the exact version and source link.]</p>
+<table>
+<tr><th>System</th><th>What it does well</th><th>Limitations for our case</th></tr>
+<tr><td>Odoo (Inventory, Purchase, Sales modules)</td><td>Large module set, many integrations, active community</td><td>Many modules must be configured before use. The license and hosting cost can be high for a small team. Custom approval chains need extra development.</td></tr>
+<tr><td>ERPNext</td><td>Open source, covers accounting, stock and manufacturing</td><td>Heavy to install and maintain. The user interface is complex for small users. Promise-to-deliver logic needs manual setup.</td></tr>
+<tr><td>SAP Business One</td><td>Mature, strong reporting, widely used by mid-size firms</td><td>High license cost. Needs specialist consultants. Not suitable for a student project or a small company that wants a simple tool.</td></tr>
+</table>
+<p>The main limitation of these systems, for a small B2B company, is the balance between features and cost. They include many features that the company does not need, and they are expensive to set up. Our system focuses on the core flow: stock, orders, purchasing, approval, and supplier quotes.</p>
+
+<h2>1.3 Motivation</h2>
+<p>We chose this topic for three reasons. First, the problem is real. Many companies lose sales when they promise stock they do not have. Second, the topic includes many technical challenges: database design, access control, transactions, and a web interface. Third, we can build a working version within the time of the course and deploy it on free cloud services.</p>
+<p>We want to solve three specific problems. The first is <b>available-to-promise (ATP)</b>: the system should show how much stock can be promised, and explain the number. The second is <b>approval</b>: purchase requests and purchase orders should pass through several approval steps, and the person who creates a document should not approve it. The third is <b>access control</b>: a user should not see or change data that does not belong to their role or organization.</p>
+
+<h2>1.4 The implemented system</h2>
+<p>The system has three parts. The <b>backend</b> is written in Python with the Flask framework. It exposes about 150 REST API endpoints, and its business rules are split into modules such as <code>access.py</code>, <code>approvals.py</code>, <code>bins.py</code>, <code>supply.py</code>, <code>production.py</code>, <code>replenishment.py</code> and <code>supplier_stats.py</code>. The <b>frontend</b> is a single-page web application written in React 19. It has about 27 pages for internal staff, suppliers, customers and organizations. The <b>database</b> is a MySQL-compatible database hosted on TiDB Cloud. It has a base schema and 56 numbered migration scripts that change the schema in a safe and repeatable way.</p>
+<p>The backend is hosted on Render, the frontend on Vercel, and automatic tests run on GitHub Actions. Figure 1 shows the modules of the system.</p>
+<figure>
+  <img src="../architecture/diagrams/so_do_ban_hien_tai_module.png" width="520" alt="Module diagram of the current system">
+  <figcaption>Figure 1. Module diagram of the current system (backend, frontend, database and operations).</figcaption>
+</figure>
+
+<h2>1.5 Contributions</h2>
+<p>Our group contributes the following:</p>
+<ol>
+  <li><b>Default-deny access control.</b> Every endpoint must declare which roles may call it. An endpoint without a declaration is refused.</li>
+  <li><b>Multi-step approval.</b> Purchase requests and purchase orders can follow an approval chain. Each version of a document is kept, a person can be given delegated authority, and a rejected document can be returned for correction.</li>
+  <li><b>Explainable promise dates.</b> The system shows the available stock, the reserved stock and the expected arrivals, so a salesperson can explain why a date was promised.</li>
+  <li><b>Simple planning tools.</b> A replenishment proposal suggests what to buy, based on stock levels and past sales. A supplier score is calculated from delivery history. A capable-to-promise check answers when an order can be delivered if production is needed.</li>
+  <li><b>A payment sandbox.</b> The system connects to the VNPay sandbox. Payment confirmations are checked with a digital signature, and each payment is recorded only once.</li>
+  <li><b>Tests and deployment.</b> The project includes 121 offline backend tests, 162 database tests and 97 frontend tests, and it runs in a live environment.</li>
+</ol>
+
+<h2>1.6 Structure of the report</h2>
+<p>Chapter 2 gives the background of the technologies and the business concepts. Chapter 3 analyzes the requirements, including the use cases. Chapter 4 describes the architecture and the database design. Chapter 5 presents the implementation, the user interface and the testing. Chapter 6 concludes the report and discusses limitations and future work.</p>
+</div>
+
+<!-- CHAPTER 2 -->
+<div class="chapter">
+<h1>Chapter 2. Background</h1>
+
+<h2>2.1 Supply chain and inventory concepts</h2>
+<p>Inventory is the stock of goods that a company holds. A company needs inventory to meet customer demand, but stock costs money and takes space. Managers therefore try to keep enough stock without keeping too much. Several terms are important in our system:</p>
+<ul>
+  <li><b>On-hand stock:</b> the quantity that is physically in a warehouse.</li>
+  <li><b>Reserved stock:</b> the quantity that is already promised to a customer order.</li>
+  <li><b>Available-to-promise (ATP):</b> the quantity that can still be promised. It is usually on-hand stock, minus reserved stock, plus expected arrivals before a given date.</li>
+  <li><b>Reorder point:</b> the stock level at which a new purchase should be made.</li>
+  <li><b>Lot and expiry date:</b> a lot is a group of items produced together. Expiry dates matter for food and medicine.</li>
+  <li><b>Serial number:</b> a unique number for one item, used for high-value goods.</li>
+</ul>
+
+<h2>2.2 Purchasing and sales documents</h2>
+<p>A business uses several documents to buy and sell goods. A <b>purchase requisition (PR)</b> is an internal request to buy goods. A <b>request for quotation (RFQ)</b> is sent to suppliers to ask for prices. A <b>purchase order (PO)</b> is sent to a supplier to order goods. A <b>goods receipt (GRN)</b> records that the goods have arrived. A <b>sales order</b> is an order from a customer. A <b>delivery</b> or <b>shipment</b> records the stock sent out. An <b>invoice</b> asks the customer to pay. A <b>return</b> records goods that come back from the customer.</p>
+<p>In most companies, a PR or PO above a certain value needs approval from a manager. Our system supports a chain of approvals with several steps, instead of a single yes or no.</p>
+
+<h2>2.3 Access control</h2>
+<p><b>Role-based access control (RBAC)</b> gives permissions to roles, and users get roles. Our system uses a <b>default-deny</b> rule: the backend refuses a request unless the endpoint explicitly allows the role of the user. This rule is safer than a list of blocked actions, because a new endpoint is closed until someone opens it. A user also belongs to an account type: internal, customer, supplier or organization. The account type decides which data is visible. For example, an organization member sees only the requests of their own organization.</p>
+<p>After login, the server returns a <b>JSON Web Token (JWT)</b>. The client sends the token with each request. Our tokens use the HS256 algorithm and expire after 60 minutes. The server also checks the user in the database on each request, so that a disabled account cannot keep using an old token. Passwords are stored as <b>bcrypt</b> hashes, which are slow to compute and therefore hard to attack.</p>
+
+<h2>2.4 Transactions, constraints and migrations</h2>
+<p>A <b>transaction</b> groups several database changes so that they all succeed or all fail. For example, when an order is accepted, the system reduces stock, creates a shipment and creates an invoice. If one step fails, none of them should be saved. A <b>constraint</b> is a rule in the database itself, such as "quantity must not be negative". Constraints protect data even when a bug appears in the application code. TiDB, the database we use, does not enforce CHECK constraints by default, so we enable them with a setting.</p>
+<p>A <b>migration</b> is a script that changes the database schema. Each migration has a number, is run once, and is recorded in a table called <code>schema_version</code>. Our migration runner uses a database lock (<code>GET_LOCK</code>), so that two deployments cannot run migrations at the same time.</p>
+
+<h2>2.5 Online payment</h2>
+<p>VNPay is a payment gateway used in Vietnam. A customer is redirected to the gateway, pays, and returns to the shop. The gateway also sends an <b>IPN</b> (instant payment notification) to the server. The server must check the signature of the notification with HMAC-SHA512 before it records the payment. A payment must be recorded only once, even if the notification arrives several times.</p>
+
+<h2>2.6 Technologies</h2>
+<table>
+<tr><th>Layer</th><th>Technology</th><th>Reason for choosing it</th></tr>
+<tr><td>Backend</td><td>Python 3, Flask 3, Flask-JWT-Extended, Flask-Limiter, Flask-CORS, bcrypt, gunicorn</td><td>Simple to learn and well documented. Many libraries for security.</td></tr>
+<tr><td>Frontend</td><td>React 19, React Router (HashRouter), Create React App</td><td>Component model fits the many screens. Large community.</td></tr>
+<tr><td>Database</td><td>TiDB Cloud (MySQL-compatible)</td><td>Free tier. Works with MySQL drivers.</td></tr>
+<tr><td>Hosting</td><td>Render (backend), Vercel (frontend)</td><td>Free tiers. Automatic deployment from the Git repository.</td></tr>
+<tr><td>Automation</td><td>GitHub Actions</td><td>Runs the tests on each change. Keeps the backend awake with a ping every 14 minutes.</td></tr>
+</table>
+<p>Figure 2 shows the main request path. The browser loads the single-page application from Vercel and calls the REST API on Render with a token. The backend reads and writes the database on TiDB Cloud.</p>
+<figure>
+  <pre>Browser --(loads React app)--> Vercel
+Browser --(REST JSON + Bearer JWT)--> Render (Flask + gunicorn)
+Render --(SQL over TLS, connection pool)--> TiDB Cloud
+GitHub Actions --(ping /api/health every 14 min)--> Render</pre>
+  <figcaption>Figure 2. Request path between the browser, the backend and the database.</figcaption>
+</figure>
+</div>
+
+<!-- CHAPTER 3 -->
+<div class="chapter">
+<h1>Chapter 3. Requirement Analysis</h1>
+
+<h2>3.1 Users and roles</h2>
+<p>The system has five kinds of users. Table 1 lists them with their main tasks.</p>
+<table>
+<tr><th>Actor</th><th>Description</th><th>Main tasks</th></tr>
+<tr><td>Administrator (internal)</td><td>Manages the company data and approves orders</td><td>Manage products, suppliers, warehouses and accounts; approve orders; run stocktake; view audit logs and payments</td></tr>
+<tr><td>Internal staff</td><td>Works in sales, purchasing or warehouse roles</td><td>Create purchase requests and quotes; receive goods; review replenishment and supplier scores; approve steps where delegated</td></tr>
+<tr><td>Warehouse keeper</td><td>Looks after stock in locations and lots</td><td>Receive goods by lot and serial; count stock; record adjustments</td></tr>
+<tr><td>Customer</td><td>A company that buys from the business</td><td>Place orders; check availability; pay online; ask for returns</td></tr>
+<tr><td>Supplier</td><td>A company that sells goods to the business</td><td>Receive RFQs; send quotes; confirm purchase orders and deliveries</td></tr>
+<tr><td>Organization manager and staff</td><td>Staff of a customer organization</td><td>View catalog; send purchase requests for the organization; manage members (manager only)</td></tr>
+</table>
+
+<h2>3.2 Functional requirements</h2>
+<p>A functional requirement describes what the system must do. We grouped the requirements into eight areas.</p>
+<ol>
+  <li><b>Authentication and access:</b> users log in with a username and password. Customers log in with their customer code. A user can change the password. The system locks an IP address after too many failed attempts.</li>
+  <li><b>Master data:</b> the system stores products, suppliers, customers, warehouses and units of measure. Products can have a supplier, a lead time and a reorder level.</li>
+  <li><b>Inventory:</b> the system stores stock by product, warehouse and location (bin). It tracks lots with expiry dates and serial numbers. It keeps a stock ledger that records every change, with the reason and the user who made it.</li>
+  <li><b>Sales and promise:</b> a sales order can have several lines. The system calculates available-to-promise and shows the explanation. An order can be accepted, rejected or cancelled. Accepting an order reserves stock, and cancelling a shipped order returns the stock to the ledger.</li>
+  <li><b>Purchasing:</b> a purchase requisition can be created from a replenishment proposal. An approved requisition becomes a purchase order. A purchase order can be received in several deliveries. Each receipt is recorded as a goods receipt.</li>
+  <li><b>Suppliers:</b> the company sends RFQs to suppliers, records their quotes and compares them. Suppliers log in to see their orders and RFQs. Each supplier gets an on-time delivery score.</li>
+  <li><b>Production and planning:</b> the system checks whether an order can be delivered on time when extra production is needed (capable-to-promise). It records production orders with work centers and finished-goods receipts.</li>
+  <li><b>Finance and reporting:</b> the system records manual payments, shows receivables and supports online payment through a payment sandbox. It shows a dashboard with stock and sales figures and keeps an audit log of changes.</li>
+</ol>
+
+<h2>3.3 Non-functional requirements</h2>
+<p>Non-functional requirements describe the qualities of the system. Table 2 lists the requirements that we considered most important, and how we check each one.</p>
+<table>
+<tr><th>ID</th><th>Requirement</th><th>How it is checked</th></tr>
+<tr><td>NFR-01</td><td>Security: every business endpoint refuses a role that is not allowed</td><td>Automated tests call each endpoint with a role that has no permission</td></tr>
+<tr><td>NFR-02</td><td>Security: passwords are stored as bcrypt hashes and must meet a password policy</td><td>Unit tests of the password functions</td></tr>
+<tr><td>NFR-03</td><td>Security: login attempts are limited to 5 per minute per client</td><td>Test with repeated login requests; the sixth returns HTTP 429</td></tr>
+<tr><td>NFR-04</td><td>Security: HTTP responses carry security headers and the frontend uses a strict content security policy</td><td>Header check on the live site</td></tr>
+<tr><td>NFR-05</td><td>Data integrity: invalid data (for example negative stock) is refused by the database</td><td>Tests run on a real MySQL-compatible database</td></tr>
+<tr><td>NFR-06</td><td>Auditability: every change to business data is written to the audit log</td><td>Check the audit log after each test action</td></tr>
+<tr><td>NFR-07</td><td>Performance: a typical page request returns within about 2 seconds on the free hosting plan</td><td>Timing of key endpoints on the live site (to be measured)</td></tr>
+<tr><td>NFR-08</td><td>Availability: the backend does not sleep for long periods</td><td>A scheduled ping every 14 minutes; the free plan may still delay the first request</td></tr>
+<tr><td>NFR-09</td><td>Cost: the system runs on free or low-cost services</td><td>Deployment configuration is documented</td></tr>
+<tr><td>NFR-10</td><td>Maintainability: the code is split into modules, and database changes use numbered migrations</td><td>Code review; migration runner tests</td></tr>
+</table>
+
+<h2>3.4 Use case diagram</h2>
+<p>Figure 3 shows the main use cases and the actors. [TODO: draw the diagram in draw.io or Lucidchart and insert it here. The list in Table 3 gives the use cases that the diagram must show.]</p>
+<div class="todo">Insert Figure 3 (use case diagram) here.</div>
+
+<h2>3.5 Descriptions of the ten most important use cases</h2>
+<p>We selected ten use cases that cover the main value of the system. Table 3 gives a summary, and each use case is described in detail after it.</p>
+<table>
+<tr><th>No.</th><th>Use case</th><th>Actor</th></tr>
+<tr><td>UC01</td><td>Log in</td><td>All users</td></tr>
+<tr><td>UC02</td><td>Check availability and create a sales order</td><td>Internal staff, customer</td></tr>
+<tr><td>UC03</td><td>Accept an order and reserve stock</td><td>Administrator</td></tr>
+<tr><td>UC04</td><td>Create a purchase requisition from a replenishment proposal</td><td>Internal staff</td></tr>
+<tr><td>UC05</td><td>Approve a requisition or purchase order</td><td>Approver</td></tr>
+<tr><td>UC06</td><td>Send an RFQ and compare supplier quotes</td><td>Internal staff, supplier</td></tr>
+<tr><td>UC07</td><td>Receive goods by lot and serial</td><td>Warehouse keeper</td></tr>
+<tr><td>UC08</td><td>Run a stocktake and adjust stock</td><td>Administrator</td></tr>
+<tr><td>UC09</td><td>Pay an order online through the payment sandbox</td><td>Customer</td></tr>
+<tr><td>UC10</td><td>View supplier performance</td><td>Administrator, internal staff</td></tr>
+</table>
+
+<h3>UC01: Log in</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>All users</td></tr>
+<tr><td><b>Pre-condition</b></td><td>The user has an account that is active.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The user enters the username and password. 2. The system checks the password against the bcrypt hash. 3. The system returns a JWT with a 60-minute expiry. 4. The browser stores the token and opens the home page for the user's role.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>2a. The password is wrong: the system returns a generic error message. 2b. There are too many attempts: the system returns HTTP 429.</td></tr>
+<tr><td><b>Post-condition</b></td><td>The user can call the API with the token.</td></tr>
+</table>
+
+<h3>UC02: Check availability and create a sales order</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Internal staff, customer</td></tr>
+<tr><td><b>Pre-condition</b></td><td>The user is logged in and has a product in the catalog.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The user chooses products and quantities. 2. The system shows the available-to-promise quantity and the expected date for each line, with the explanation. 3. The user confirms the order. 4. The system saves the order with status Pending.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>2a. Stock is not enough: the system shows the earliest date when stock arrives, if an open purchase order exists.</td></tr>
+<tr><td><b>Post-condition</b></td><td>A Pending order exists. Stock is not yet reserved.</td></tr>
+</table>
+
+<h3>UC03: Accept an order and reserve stock</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Administrator</td></tr>
+<tr><td><b>Pre-condition</b></td><td>The order is Pending.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The administrator opens the order and chooses Accept. 2. The system checks the stock in each line. 3. Inside one transaction, the system reduces stock, writes ledger entries, creates a shipment and an invoice, and changes the status to Accepted. 4. The system writes an audit entry.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>2a. Stock is short: the transaction is rolled back and the order stays Pending.</td></tr>
+<tr><td><b>Post-condition</b></td><td>The order is Accepted and the ledger shows the stock change.</td></tr>
+</table>
+<p class="small">Note: the current release reduces stock at acceptance time. Reservation at order creation is not implemented, so a Pending order does not hold stock.</p>
+
+<h3>UC04: Create a purchase requisition from a replenishment proposal</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Internal staff</td></tr>
+<tr><td><b>Pre-condition</b></td><td>The product has a reorder level and a supplier.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The user opens the replenishment page. 2. The system lists products below the reorder point, with the suggested quantity based on past sales and stock on hand. 3. The user selects lines and creates a requisition. 4. The system creates one requisition for the selected lines and prevents a second requisition for the same lines.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>3a. The user changes the suggested quantity before saving.</td></tr>
+<tr><td><b>Post-condition</b></td><td>A Pending_Approval requisition exists.</td></tr>
+</table>
+
+<h3>UC05: Approve a requisition or purchase order</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Approver (a manager or a delegate)</td></tr>
+<tr><td><b>Pre-condition</b></td><td>A workflow is active for the document type, and the document is waiting for this step.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The approver opens the pending document. 2. The approver chooses Approve. 3. The system checks that the approver is allowed for this step and is not the creator. 4. The system moves the document to the next step, or to Approved if it is the last step.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>2a. The approver rejects the document and gives a reason. 2b. The approver returns the document for correction. The creator edits it and sends it again as a new version.</td></tr>
+<tr><td><b>Post-condition</b></td><td>The document is Approved, Rejected or returned. The decision is stored.</td></tr>
+</table>
+
+<h3>UC06: Send an RFQ and compare supplier quotes</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Internal staff, supplier</td></tr>
+<tr><td><b>Pre-condition</b></td><td>Suppliers exist in the system and have products.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. Staff create an RFQ with products and quantities, and choose suppliers. 2. Each supplier logs in, opens the RFQ and sends a quote with prices and lead time. 3. Staff compare the quotes side by side. 4. Staff choose a quote and create a purchase order.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>2a. The supplier declines the RFQ.</td></tr>
+<tr><td><b>Post-condition</b></td><td>A purchase order exists with the chosen supplier and price.</td></tr>
+</table>
+
+<h3>UC07: Receive goods by lot and serial</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Warehouse keeper</td></tr>
+<tr><td><b>Pre-condition</b></td><td>A purchase order is Sent to the supplier.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The keeper opens the purchase order and creates a goods receipt. 2. For each line, the keeper enters the quantity, the warehouse, the bin, the lot number and the expiry date, or the serial numbers for serial items. 3. The system refuses a quantity above the ordered quantity. 4. The system posts the receipt, updates stock by location and lot, and updates the order status.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>3a. Quantity is too high: the receipt is refused with an error message.</td></tr>
+<tr><td><b>Post-condition</b></td><td>Stock increases in the bin, and the order becomes Partially_Received or Received.</td></tr>
+</table>
+
+<h3>UC08: Run a stocktake and adjust stock</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Administrator</td></tr>
+<tr><td><b>Pre-condition</b></td><td>The warehouse has stock.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The administrator creates a stocktake session for a warehouse. 2. The system lists the expected quantity for each item. 3. Staff enter the counted quantity. 4. The administrator completes the session. 5. The system creates adjustment entries for the differences.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>3a. The count is saved but not completed: the session stays In_Progress.</td></tr>
+<tr><td><b>Post-condition</b></td><td>Stock matches the counted quantity, and every difference is in the ledger.</td></tr>
+</table>
+
+<h3>UC09: Pay an order online through the payment sandbox</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Customer</td></tr>
+<tr><td><b>Pre-condition</b></td><td>The order has an amount due and the payment gateway settings are on.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The customer chooses Pay online. 2. The system creates a transaction reference and redirects the customer to the sandbox gateway. 3. The customer pays and returns to the shop. 4. The gateway sends an IPN. 5. The system checks the signature, checks the amount, and records the payment once.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>5a. The signature is wrong: the notification is refused and nothing is recorded. 5b. The same notification arrives again: the system does not record a second payment.</td></tr>
+<tr><td><b>Post-condition</b></td><td>The payment is recorded once, or the transaction stays pending for review.</td></tr>
+</table>
+
+<h3>UC10: View supplier performance</h3>
+<table class="small">
+<tr><td width="28%"><b>Actors</b></td><td>Administrator, internal staff</td></tr>
+<tr><td><b>Pre-condition</b></td><td>Suppliers have purchase orders with receipts.</td></tr>
+<tr><td><b>Main flow</b></td><td>1. The user opens the supplier performance page. 2. The system calculates the on-time rate, the number of late deliveries and the average lead time from the history. 3. The user sorts the suppliers and opens one supplier to see its history.</td></tr>
+<tr><td><b>Alternative flow</b></td><td>2a. A supplier has too few orders: the system shows the score with a warning that the sample is small.</td></tr>
+<tr><td><b>Post-condition</b></td><td>The user sees the score. The score is read-only and is not changed by the page.</td></tr>
+</table>
+</div>
+
+<!-- CHAPTER 4 -->
+<div class="chapter">
+<h1>Chapter 4. Design</h1>
+
+<h2>4.1 System architecture</h2>
+<p>The system uses a three-layer architecture. The presentation layer is the React application. The application layer is the Flask backend. The data layer is the TiDB database. The browser talks to the backend only through the REST API. The frontend never connects to the database directly.</p>
+<p>Each request goes through the same steps in the backend. First, the CORS check accepts only the allowed frontend origins. Second, the rate limiter counts requests per client. Third, the JWT is checked and the user is loaded from the database, so a disabled user is refused. Fourth, the access module checks that the role is allowed for this endpoint. Fifth, the handler runs the business logic inside a transaction. Finally, the response is returned with security headers.</p>
+<figure>
+  <pre>Request
+  -> CORS (allowed origins)
+  -> rate limit (per client)
+  -> JWT check + user lookup in database
+  -> access.py (default deny: role must be allowed)
+  -> handler (business rules, one transaction)
+  -> JSON response + security headers</pre>
+  <figcaption>Figure 4. Steps that every API request goes through.</figcaption>
+</figure>
+
+<h2>4.2 Module design</h2>
+<p>The backend is divided into modules with one clear job each. Table 4 lists them.</p>
+<table>
+<tr><th>Module</th><th>Responsibility</th></tr>
+<tr><td><code>app.py</code></td><td>Routes (about 150 endpoints), request handling, transactions, audit writes</td></tr>
+<tr><td><code>access.py</code></td><td>Default-deny table: which roles may call which endpoint</td></tr>
+<tr><td><code>core_utils.py</code></td><td>Pure helper functions: money with Decimal, password policy, validation</td></tr>
+<tr><td><code>supply.py</code></td><td>Available-to-promise, reservation and promise explanation</td></tr>
+<tr><td><code>bins.py</code></td><td>Stock by location and lot; stock detail for each bin</td></tr>
+<tr><td><code>approvals.py</code></td><td>Multi-step approval for requisitions and purchase orders</td></tr>
+<tr><td><code>replenishment.py</code></td><td>Replenishment proposals and requisition creation (read-only analysis)</td></tr>
+<tr><td><code>supplier_stats.py</code></td><td>Supplier performance from delivery history (fixed rules, not AI)</td></tr>
+<tr><td><code>demand.py</code></td><td>Demand history used as input for planning (read-only)</td></tr>
+<tr><td><code>production.py</code></td><td>Capable-to-promise and production orders with work centers</td></tr>
+<tr><td><code>finance.py</code></td><td>Manual payments, receivables and invoices</td></tr>
+<tr><td><code>vnpay.py</code></td><td>VNPay sandbox: signature check, transaction state, reconciliation</td></tr>
+<tr><td><code>jobs.py</code></td><td>Scheduled maintenance tasks, such as removing expired revoked tokens</td></tr>
+</table>
+<p>The frontend is also divided into folders: <code>components</code> (shared UI, orders, purchasing, warehouses, finance, approvals), <code>pages</code> (admin, organization, public and supplier pages), <code>api</code> (one client for all requests), <code>auth</code>, <code>theme</code> and <code>utils</code>.</p>
+
+<h2>4.3 Database design</h2>
+<p>The database has a base schema with 35 tables, and 56 numbered migrations extend it. The tables are grouped into eight areas.</p>
+<table>
+<tr><th>Area</th><th>Main tables</th></tr>
+<tr><td>Master data</td><td>customer, supplier, product, product_category, unit_of_measure, tax_rate, warehouse</td></tr>
+<tr><td>Users and accounts</td><td>app_user, role, organization, revoked_token, audit_log</td></tr>
+<tr><td>Inventory</td><td>stock_balance, stock_movement, bin, lot, serial, stocktake_session, stocktake_item</td></tr>
+<tr><td>Sales</td><td>sales_order, sales_order_item, sales_shipment, sales_invoice, customer_purchase_request, sales_return</td></tr>
+<tr><td>Purchasing</td><td>purchase_requisition, purchase_order, purchase_order_item, goods_receipt, goods_receipt_item, rfq, supplier_quote</td></tr>
+<tr><td>Approvals</td><td>approval workflow, workflow steps, approval decision and document version tables (migrations 050 to 053)</td></tr>
+<tr><td>Production</td><td>work_center, production_order, bill of materials, production receipt</td></tr>
+<tr><td>Finance</td><td>payment, payment_method, payment_transaction (VNPay)</td></tr>
+</table>
+<p>Figure 5 shows the main relationships. [TODO: export the ERD from the migration scripts or with mermaid and insert it here. Use only tables that exist after migration 056.]</p>
+<div class="todo">Insert Figure 5 (entity relationship diagram) here.</div>
+
+<h3>4.3.1 Design decisions</h3>
+<ul>
+  <li><b>Stock as a ledger.</b> Every change to stock is written as a movement with the reason, the user and the time. The balance is a summary that can be checked against the ledger.</li>
+  <li><b>Money as Decimal.</b> Amounts use the Decimal type in Python and DECIMAL columns in the database. Floating-point numbers are not used for money.</li>
+  <li><b>Numbered migrations.</b> Every change to the schema is a new file. This allows the same steps to run on a new database and on the live database.</li>
+  <li><b>Constraints.</b> CHECK constraints protect quantities and status values. On TiDB, the setting that enforces CHECK constraints must be turned on, and we verified it on the production database.</li>
+  <li><b>Versions for approvals.</b> A document that is returned for correction becomes a new version, so the history is kept.</li>
+</ul>
+
+<h2>4.4 Why the architecture meets the non-functional requirements</h2>
+<ul>
+  <li><b>Security (NFR-01, NFR-02, NFR-03, NFR-04).</b> The default-deny rule in <code>access.py</code> means that a new endpoint is closed until someone opens it. Passwords are hashed with bcrypt. The rate limiter sits in front of the login handler. Security headers and the content security policy are added to all responses.</li>
+<li><b>Data integrity (NFR-05).</b> Constraints in the database refuse invalid values even if the application has a bug. Transactions make sure that related changes succeed together.</li>
+<li><b>Auditability (NFR-06).</b> Business handlers call one audit function, so a change is recorded in the same transaction as the change itself.</li>
+<li><b>Performance (NFR-07).</b> A connection pool reuses database connections. Heavy reports are read-only and use indexes on the main keys.</li>
+<li><b>Availability (NFR-08).</b> The scheduled ping keeps the free backend awake. The health endpoint is public and lightweight.</li>
+<li><b>Cost (NFR-09).</b> All services used have free tiers, so the design does not need a paid server.</li>
+<li><b>Maintainability (NFR-10).</b> Each module has one job, and migrations are numbered. A new feature adds a module or a migration instead of changing many parts at once.</li>
+</ul>
+</div>
+
+<h2>4.5 API design</h2>
+<p>The REST API has 148 route declarations. Each route is listed below with its HTTP method, its path and the name of the Python handler in <code>app.py</code>. The grouping is by the first part of the path. Most endpoints return JSON. The access rules for each endpoint are kept in <code>access.py</code>.</p>
+<h3>health</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/health</code></td><td><code>health</code></td></tr>
+</table>
+<h3>auth</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>POST</td><td><code>/api/auth/login</code></td><td><code>auth_login</code></td></tr>
+<tr><td>GET</td><td><code>/api/auth/me</code></td><td><code>auth_me</code></td></tr>
+<tr><td>POST</td><td><code>/api/auth/customer-login</code></td><td><code>auth_customer_login</code></td></tr>
+<tr><td>POST</td><td><code>/api/auth/logout</code></td><td><code>auth_logout</code></td></tr>
+<tr><td>POST</td><td><code>/api/auth/change-password</code></td><td><code>auth_change_password</code></td></tr>
+</table>
+<h3>audit-logs</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/audit-logs</code></td><td><code>get_audit_logs</code></td></tr>
+</table>
+<h3>admin</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/admin/users</code></td><td><code>admin_list_users</code></td></tr>
+<tr><td>POST</td><td><code>/api/admin/users</code></td><td><code>admin_create_user</code></td></tr>
+<tr><td>PUT</td><td><code>/api/admin/users/&lt;username&gt;</code></td><td><code>admin_update_user</code></td></tr>
+</table>
+<h3>organizations</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/organizations</code></td><td><code>get_organizations</code></td></tr>
+<tr><td>POST</td><td><code>/api/organizations</code></td><td><code>add_organization</code></td></tr>
+<tr><td>GET</td><td><code>/api/organizations/me</code></td><td><code>get_my_organization</code></td></tr>
+<tr><td>PUT</td><td><code>/api/organizations/&lt;oid&gt;</code></td><td><code>update_organization</code></td></tr>
+<tr><td>GET</td><td><code>/api/organizations/members</code></td><td><code>get_org_members</code></td></tr>
+<tr><td>POST</td><td><code>/api/organizations/members</code></td><td><code>add_org_member</code></td></tr>
+<tr><td>PUT</td><td><code>/api/organizations/members/&lt;username&gt;</code></td><td><code>update_org_member</code></td></tr>
+</table>
+<h3>customer-purchase-requests</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/customer-purchase-requests</code></td><td><code>get_customer_purchase_requests</code></td></tr>
+<tr><td>POST</td><td><code>/api/customer-purchase-requests</code></td><td><code>add_customer_purchase_request</code></td></tr>
+<tr><td>GET</td><td><code>/api/customer-purchase-requests/&lt;cprid&gt;</code></td><td><code>get_customer_purchase_request</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/customer-purchase-requests/&lt;cprid&gt;/status</code></td><td><code>update_customer_purchase_request_status</code></td></tr>
+<tr><td>POST</td><td><code>/api/customer-purchase-requests/&lt;cprid&gt;/convert</code></td><td><code>convert_customer_purchase_request</code></td></tr>
+</table>
+<h3>suppliers</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/suppliers</code></td><td><code>get_suppliers</code></td></tr>
+<tr><td>POST</td><td><code>/api/suppliers</code></td><td><code>add_supplier</code></td></tr>
+<tr><td>PUT</td><td><code>/api/suppliers/&lt;sid&gt;</code></td><td><code>update_supplier</code></td></tr>
+<tr><td>DELETE</td><td><code>/api/suppliers/&lt;sid&gt;</code></td><td><code>delete_supplier</code></td></tr>
+</table>
+<h3>products</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/products</code></td><td><code>get_products</code></td></tr>
+<tr><td>POST</td><td><code>/api/products</code></td><td><code>add_product</code></td></tr>
+<tr><td>PUT</td><td><code>/api/products/&lt;pid&gt;</code></td><td><code>update_product</code></td></tr>
+<tr><td>DELETE</td><td><code>/api/products/&lt;pid&gt;</code></td><td><code>delete_product</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/products/&lt;pid&gt;/tracking</code></td><td><code>set_product_tracking</code></td></tr>
+</table>
+<h3>warehouses</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/warehouses</code></td><td><code>get_warehouses</code></td></tr>
+<tr><td>POST</td><td><code>/api/warehouses</code></td><td><code>add_warehouse</code></td></tr>
+<tr><td>PUT</td><td><code>/api/warehouses/&lt;wid&gt;</code></td><td><code>update_warehouse</code></td></tr>
+<tr><td>DELETE</td><td><code>/api/warehouses/&lt;wid&gt;</code></td><td><code>delete_warehouse</code></td></tr>
+<tr><td>GET</td><td><code>/api/warehouses/&lt;wid&gt;/locations</code></td><td><code>get_locations</code></td></tr>
+<tr><td>POST</td><td><code>/api/warehouses/&lt;wid&gt;/locations</code></td><td><code>create_location</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/warehouses/&lt;wid&gt;/locations/&lt;code&gt;</code></td><td><code>update_location</code></td></tr>
+<tr><td>POST</td><td><code>/api/warehouses/&lt;wid&gt;/transfers</code></td><td><code>create_bin_transfer</code></td></tr>
+</table>
+<h3>inventory</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/inventory</code></td><td><code>get_inventory</code></td></tr>
+<tr><td>POST</td><td><code>/api/inventory</code></td><td><code>add_inventory</code></td></tr>
+<tr><td>PUT</td><td><code>/api/inventory/&lt;iid&gt;</code></td><td><code>update_inventory</code></td></tr>
+<tr><td>DELETE</td><td><code>/api/inventory/&lt;iid&gt;</code></td><td><code>delete_inventory</code></td></tr>
+<tr><td>POST</td><td><code>/api/inventory/adjust</code></td><td><code>adjust_inventory</code></td></tr>
+<tr><td>GET</td><td><code>/api/inventory/transactions</code></td><td><code>get_inventory_transactions</code></td></tr>
+</table>
+<h3>customers</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/customers</code></td><td><code>get_customers</code></td></tr>
+<tr><td>POST</td><td><code>/api/customers</code></td><td><code>add_customer</code></td></tr>
+<tr><td>PUT</td><td><code>/api/customers/&lt;cid&gt;</code></td><td><code>update_customer</code></td></tr>
+<tr><td>DELETE</td><td><code>/api/customers/&lt;cid&gt;</code></td><td><code>delete_customer</code></td></tr>
+</table>
+<h3>orders</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/orders</code></td><td><code>get_orders</code></td></tr>
+<tr><td>GET</td><td><code>/api/orders/&lt;oid&gt;</code></td><td><code>get_order</code></td></tr>
+<tr><td>POST</td><td><code>/api/orders</code></td><td><code>add_order</code></td></tr>
+<tr><td>PUT</td><td><code>/api/orders/&lt;oid&gt;</code></td><td><code>update_order</code></td></tr>
+<tr><td>DELETE</td><td><code>/api/orders/&lt;oid&gt;</code></td><td><code>delete_order</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/orders/&lt;oid&gt;/status</code></td><td><code>update_order_status</code></td></tr>
+<tr><td>GET</td><td><code>/api/orders/&lt;oid&gt;/atp</code></td><td><code>get_order_atp</code></td></tr>
+<tr><td>GET</td><td><code>/api/orders/&lt;oid&gt;/shipments</code></td><td><code>get_order_shipments</code></td></tr>
+<tr><td>POST</td><td><code>/api/orders/&lt;oid&gt;/shipments</code></td><td><code>create_shipment</code></td></tr>
+<tr><td>POST</td><td><code>/api/orders/&lt;oid&gt;/close-short</code></td><td><code>close_order_short</code></td></tr>
+<tr><td>GET</td><td><code>/api/orders/&lt;oid&gt;/payment</code></td><td><code>get_order_payment</code></td></tr>
+<tr><td>POST</td><td><code>/api/orders/&lt;oid&gt;/pay</code></td><td><code>start_order_payment</code></td></tr>
+<tr><td>GET</td><td><code>/api/orders/&lt;oid&gt;/promise</code></td><td><code>get_order_promise</code></td></tr>
+<tr><td>POST</td><td><code>/api/orders/&lt;oid&gt;/promise</code></td><td><code>create_order_promise</code></td></tr>
+<tr><td>POST</td><td><code>/api/orders/&lt;oid&gt;/shortage-pr</code></td><td><code>create_shortage_requisition</code></td></tr>
+</table>
+<h3>purchase-requisitions</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/purchase-requisitions</code></td><td><code>get_purchase_requisitions</code></td></tr>
+<tr><td>POST</td><td><code>/api/purchase-requisitions</code></td><td><code>add_purchase_requisition</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/purchase-requisitions/&lt;prid&gt;/status</code></td><td><code>update_purchase_requisition_status</code></td></tr>
+<tr><td>POST</td><td><code>/api/purchase-requisitions/&lt;prid&gt;/resubmit</code></td><td><code>resubmit_purchase_requisition</code></td></tr>
+</table>
+<h3>purchase-orders</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/purchase-orders</code></td><td><code>get_purchase_orders</code></td></tr>
+<tr><td>POST</td><td><code>/api/purchase-orders</code></td><td><code>add_purchase_order</code></td></tr>
+<tr><td>GET</td><td><code>/api/purchase-orders/&lt;poid&gt;/receipts</code></td><td><code>get_purchase_order_receipts</code></td></tr>
+<tr><td>POST</td><td><code>/api/purchase-orders/&lt;poid&gt;/receipts</code></td><td><code>create_goods_receipt</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/purchase-orders/&lt;poid&gt;/receive</code></td><td><code>receive_purchase_order</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/purchase-orders/&lt;poid&gt;/status</code></td><td><code>update_purchase_order_status</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/purchase-orders/&lt;poid&gt;/expected-date</code></td><td><code>update_po_expected_date</code></td></tr>
+<tr><td>GET</td><td><code>/api/purchase-orders/&lt;poid&gt;/expected-date-history</code></td><td><code>get_po_expected_date_history</code></td></tr>
+<tr><td>POST</td><td><code>/api/purchase-orders/&lt;poid&gt;/close-short</code></td><td><code>close_purchase_order_short</code></td></tr>
+<tr><td>GET</td><td><code>/api/purchase-orders/&lt;poid&gt;/supplier-responses</code></td><td><code>get_po_supplier_responses</code></td></tr>
+<tr><td>POST</td><td><code>/api/purchase-orders/&lt;poid&gt;/date-proposals/&lt;int:response_id&gt;/decision</code></td><td><code>decide_po_date_proposal</code></td></tr>
+</table>
+<h3>atp</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/atp</code></td><td><code>get_product_atp</code></td></tr>
+</table>
+<h3>supplier</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/supplier/me</code></td><td><code>supplier_me</code></td></tr>
+<tr><td>GET</td><td><code>/api/supplier/purchase-orders</code></td><td><code>supplier_list_purchase_orders</code></td></tr>
+<tr><td>GET</td><td><code>/api/supplier/purchase-orders/&lt;poid&gt;</code></td><td><code>supplier_get_purchase_order</code></td></tr>
+<tr><td>POST</td><td><code>/api/supplier/purchase-orders/&lt;poid&gt;/respond</code></td><td><code>supplier_respond_purchase_order</code></td></tr>
+<tr><td>POST</td><td><code>/api/supplier/purchase-orders/&lt;poid&gt;/propose-date</code></td><td><code>supplier_propose_date</code></td></tr>
+<tr><td>GET</td><td><code>/api/supplier/rfqs</code></td><td><code>supplier_list_rfqs</code></td></tr>
+<tr><td>GET</td><td><code>/api/supplier/rfqs/&lt;rfqid&gt;</code></td><td><code>supplier_get_rfq</code></td></tr>
+<tr><td>POST</td><td><code>/api/supplier/rfqs/&lt;rfqid&gt;/quotes</code></td><td><code>supplier_submit_quote</code></td></tr>
+</table>
+<h3>rfqs</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/rfqs</code></td><td><code>get_rfqs</code></td></tr>
+<tr><td>POST</td><td><code>/api/rfqs</code></td><td><code>add_rfq</code></td></tr>
+<tr><td>GET</td><td><code>/api/rfqs/&lt;rfqid&gt;</code></td><td><code>get_rfq</code></td></tr>
+<tr><td>POST</td><td><code>/api/rfqs/&lt;rfqid&gt;/publish</code></td><td><code>publish_rfq</code></td></tr>
+<tr><td>POST</td><td><code>/api/rfqs/&lt;rfqid&gt;/close</code></td><td><code>close_rfq</code></td></tr>
+<tr><td>POST</td><td><code>/api/rfqs/&lt;rfqid&gt;/cancel</code></td><td><code>cancel_rfq</code></td></tr>
+<tr><td>POST</td><td><code>/api/rfqs/&lt;rfqid&gt;/award</code></td><td><code>award_rfq</code></td></tr>
+</table>
+<h3>shipments</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>PATCH</td><td><code>/api/shipments/&lt;sid&gt;/status</code></td><td><code>update_shipment_status</code></td></tr>
+</table>
+<h3>receivables</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/receivables</code></td><td><code>get_receivables</code></td></tr>
+</table>
+<h3>invoices</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>POST</td><td><code>/api/invoices/&lt;invoice_no&gt;/payments</code></td><td><code>add_payment</code></td></tr>
+</table>
+<h3>payments</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>POST</td><td><code>/api/payments/&lt;int:payment_id&gt;/void</code></td><td><code>void_payment</code></td></tr>
+<tr><td>GET</td><td><code>/api/payments/vnpay/ipn</code></td><td><code>vnpay_ipn</code></td></tr>
+<tr><td>GET</td><td><code>/api/payments/vnpay/result/&lt;txn_ref&gt;</code></td><td><code>get_payment_result</code></td></tr>
+<tr><td>GET</td><td><code>/api/payments/vnpay/transactions</code></td><td><code>get_payment_transactions</code></td></tr>
+<tr><td>POST</td><td><code>/api/payments/vnpay/transactions/&lt;txn_ref&gt;/reconcile</code></td><td><code>reconcile_payment</code></td></tr>
+</table>
+<h3>demand</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/demand</code></td><td><code>get_demand</code></td></tr>
+<tr><td>GET</td><td><code>/api/demand/lost</code></td><td><code>get_lost_demand</code></td></tr>
+</table>
+<h3>supplier-performance</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/supplier-performance</code></td><td><code>get_supplier_performance</code></td></tr>
+<tr><td>GET</td><td><code>/api/supplier-performance/prices</code></td><td><code>get_supplier_prices</code></td></tr>
+</table>
+<h3>replenishment</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/replenishment</code></td><td><code>get_replenishment</code></td></tr>
+<tr><td>GET</td><td><code>/api/replenishment/decisions</code></td><td><code>get_replenishment_decisions</code></td></tr>
+<tr><td>PUT</td><td><code>/api/replenishment/&lt;sku&gt;/policy</code></td><td><code>put_replenishment_policy</code></td></tr>
+<tr><td>POST</td><td><code>/api/replenishment/&lt;sku&gt;/decision</code></td><td><code>post_replenishment_decision</code></td></tr>
+</table>
+<h3>workflows</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/workflows</code></td><td><code>get_workflows</code></td></tr>
+<tr><td>POST</td><td><code>/api/workflows</code></td><td><code>publish_workflow</code></td></tr>
+<tr><td>POST</td><td><code>/api/workflows/&lt;doc_type&gt;/disable</code></td><td><code>disable_workflow</code></td></tr>
+</table>
+<h3>approvals</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/approvals</code></td><td><code>get_approvals</code></td></tr>
+<tr><td>GET</td><td><code>/api/approvals/&lt;int:approval_id&gt;</code></td><td><code>get_approval</code></td></tr>
+<tr><td>POST</td><td><code>/api/approvals/&lt;int:approval_id&gt;/decision</code></td><td><code>decide_approval</code></td></tr>
+</table>
+<h3>delegations</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/delegations</code></td><td><code>get_delegations</code></td></tr>
+<tr><td>POST</td><td><code>/api/delegations</code></td><td><code>add_delegation</code></td></tr>
+<tr><td>POST</td><td><code>/api/delegations/&lt;int:delegation_id&gt;/revoke</code></td><td><code>revoke_delegation</code></td></tr>
+</table>
+<h3>lead-times</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/lead-times</code></td><td><code>get_lead_times</code></td></tr>
+</table>
+<h3>work-centers</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/work-centers</code></td><td><code>get_work_centers</code></td></tr>
+<tr><td>POST</td><td><code>/api/work-centers</code></td><td><code>add_work_center</code></td></tr>
+<tr><td>PUT</td><td><code>/api/work-centers/&lt;code&gt;</code></td><td><code>update_work_center</code></td></tr>
+</table>
+<h3>recipes</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/recipes</code></td><td><code>get_recipes</code></td></tr>
+<tr><td>PUT</td><td><code>/api/recipes/&lt;pid&gt;</code></td><td><code>put_recipe</code></td></tr>
+<tr><td>DELETE</td><td><code>/api/recipes/&lt;pid&gt;</code></td><td><code>delete_recipe</code></td></tr>
+</table>
+<h3>ctp</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/ctp</code></td><td><code>get_ctp</code></td></tr>
+</table>
+<h3>production-orders</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/production-orders</code></td><td><code>get_production_orders</code></td></tr>
+<tr><td>POST</td><td><code>/api/production-orders</code></td><td><code>add_production_order</code></td></tr>
+<tr><td>POST</td><td><code>/api/production-orders/&lt;code&gt;/complete</code></td><td><code>complete_production_order</code></td></tr>
+<tr><td>POST</td><td><code>/api/production-orders/&lt;code&gt;/cancel</code></td><td><code>cancel_production_order</code></td></tr>
+<tr><td>POST</td><td><code>/api/production-orders/&lt;code&gt;/reschedule</code></td><td><code>reschedule_production_order</code></td></tr>
+</table>
+<h3>lots</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/lots</code></td><td><code>get_lots</code></td></tr>
+<tr><td>GET</td><td><code>/api/lots/trace</code></td><td><code>trace_lot</code></td></tr>
+<tr><td>POST</td><td><code>/api/lots/write-off</code></td><td><code>write_off_lot</code></td></tr>
+</table>
+<h3>promises</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>POST</td><td><code>/api/promises/recompute</code></td><td><code>recompute_promises</code></td></tr>
+</table>
+<h3>returns</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/returns</code></td><td><code>get_returns</code></td></tr>
+<tr><td>POST</td><td><code>/api/returns</code></td><td><code>add_return_order</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/returns/&lt;rid&gt;/status</code></td><td><code>update_return_status</code></td></tr>
+<tr><td>POST</td><td><code>/api/returns/&lt;rid&gt;/receive</code></td><td><code>receive_return_order</code></td></tr>
+</table>
+<h3>stocktake-sessions</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/stocktake-sessions</code></td><td><code>get_stocktake_sessions</code></td></tr>
+<tr><td>POST</td><td><code>/api/stocktake-sessions</code></td><td><code>create_stocktake_session</code></td></tr>
+<tr><td>GET</td><td><code>/api/stocktake-sessions/&lt;sid&gt;</code></td><td><code>get_stocktake_session</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/stocktake-sessions/&lt;sid&gt;/items</code></td><td><code>update_stocktake_items</code></td></tr>
+<tr><td>PATCH</td><td><code>/api/stocktake-sessions/&lt;sid&gt;/complete</code></td><td><code>complete_stocktake_session</code></td></tr>
+</table>
+<h3>dashboard</h3><table class='small'><tr><th>Method</th><th>Path</th><th>Handler</th></tr>
+<tr><td>GET</td><td><code>/api/dashboard/summary</code></td><td><code>get_dashboard_summary</code></td></tr>
+<tr><td>GET</td><td><code>/api/dashboard/org</code></td><td><code>get_org_dashboard</code></td></tr>
+</table>
+</div>
+
+<!-- CHAPTER 5 -->
+<div class="chapter">
+<h1>Chapter 5. Implementation</h1>
+
+<h2>5.1 Graphical user interface</h2>
+<p>The interface is built with React. It uses a side menu for the main areas, tables with sorting and paging, dialogs for confirmation, and a dark mode that uses the same colour tokens. The screens below show the main functions. Each screen is described with its purpose and the main actions.</p>
+<div class="todo">Take screenshots from the live site (or from a local run) and insert them here. Suggested list: (1) login page; (2) dashboard; (3) product and warehouse list; (4) inventory with bin detail; (5) sales order with availability explanation; (6) purchase requisition with approval steps; (7) purchase order receipt by lot; (8) RFQ and supplier quotes; (9) replenishment proposal; (10) supplier performance; (11) customer portal with online payment; (12) stocktake session. Each figure needs a caption and a short description.</div>
+
+<h3>5.1.1 Login</h3>
+<p>The login page asks for a username and password. Customers use a separate customer login. After login, the page opens the home screen for the user's role. A generic message is shown for a wrong password, so that attackers cannot find which usernames exist.</p>
+<h3>5.1.2 Dashboard</h3>
+<p>The dashboard shows totals for stock value, open orders, open purchase orders and products below the reorder point. Organization users see the dashboard for their own organization.</p>
+<h3>5.1.3 Inventory</h3>
+<p>The inventory page lists stock by product and warehouse. A detail view shows the bins and lots, the expiry dates and the serial numbers. The stock ledger shows each movement with its reason.</p>
+<h3>5.1.4 Sales orders and availability</h3>
+<p>The order form shows the available-to-promise quantity for each line. If stock is short, the form shows the expected arrival date from open purchase orders, and an explanation of how the number was calculated.</p>
+<h3>5.1.5 Purchasing and approvals</h3>
+<p>A requisition has a status and a list of approval steps. The approver can approve, reject or return the document with a reason. The history of versions is shown below the document.</p>
+<h3>5.1.6 Suppliers, RFQs and performance</h3>
+<p>Staff create an RFQ, send it to suppliers and compare the quotes in a table. The supplier performance page shows the on-time rate and the average lead time for each supplier.</p>
+<h3>5.1.7 Customer portal</h3>
+<p>Customers see their orders, check availability for new orders, and pay online. After the payment gateway redirects the customer back, the page shows the result of the payment.</p>
+
+<h2>5.2 Implementation details</h2>
+<p>The backend is written in Python. Each endpoint reads the token, calls the access check, validates the input and runs the business function inside a transaction. The helper <code>run_transaction</code> opens a connection from the pool, starts the transaction, commits on success and rolls back on error. The helper <code>admin_transaction</code> does the same for administrator actions. The IDs in the responses use the codes of the business documents, such as order codes, which are generated by a sequence table.</p>
+<p>A simple example shows how the default-deny rule works. The access table maps each endpoint name to the roles that may call it. A request from a role that is not in the list is refused with HTTP 403 before the handler runs.</p>
+<pre>ENDPOINT_ROLES = {
+    "get_payment_transactions": {ADMIN},
+    "get_order_payment":        {ADMIN, CUSTOMER, ORG_MANAGER, ORG_STAFF},
+    "start_order_payment":      {CUSTOMER, ORG_MANAGER, ORG_STAFF},
+}
+
+def check_access(endpoint, role):
+    allowed = ENDPOINT_ROLES.get(endpoint)
+    if allowed is None or role not in allowed:
+        raise Forbidden()   # default deny</pre>
+<p>The frontend is written in React with function components and hooks. A single API client adds the token to each request and handles errors. The client does not retry failed requests and does not handle the rate-limit response in a special way; this is a known limitation.</p>
+<p>The database changes are kept in numbered migration files. For example, migration 056 adds the VNPAY method to the list of payment methods. The migration runner records each applied migration and refuses to run a migration twice.</p>
+
+<h2>5.3 Functional testing</h2>
+<p>Functional tests check that each feature does what the requirements say. We used three test suites. The first is an offline backend suite that uses a fake database, so it runs in the continuous integration pipeline on every change. The second suite runs the backend against a real MySQL-compatible database. The third is a frontend suite with Jest and React Testing Library.</p>
+<table>
+<tr><th>Test suite</th><th>Environment</th><th>Number of tests</th><th>Result</th></tr>
+<tr><td>Backend offline suite</td><td>Fake database, Python, pytest</td><td>121</td><td>121 passed</td></tr>
+<tr><td>Backend database suites (<code>test_db_v2.py</code>: 39; <code>test_api_v2.py</code>: 162)</td><td>MySQL 8.0 in a disposable Docker container, created and deleted by the project scripts</td><td>201</td><td>201 passed (39 schema/migration tests and 162 API tests), run this round. The earlier runs on TiDB 8.5.1 and MariaDB 10.11 were not repeated.</td></tr>
+<tr><td>Frontend suite</td><td>Jest, React Testing Library</td><td>97</td><td>97 passed</td></tr>
+<tr><td>Build</td><td>Create React App production build</td><td>not applicable</td><td>build succeeds</td></tr>
+</table>
+<p>Table 5 gives examples of functional test cases. The full list is in the test files of the repository.</p>
+<table>
+<tr><th>ID</th><th>Use case</th><th>Input</th><th>Expected result</th><th>Actual result</th></tr>
+<tr><td>TC01</td><td>UC01</td><td>Correct username and password</td><td>HTTP 200 and a token</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC02</td><td>UC01</td><td>Wrong password 6 times in one minute</td><td>Sixth request returns HTTP 429</td><td>Passed (from one IP only)</td></tr>
+<tr><td>TC03</td><td>UC02</td><td>Order quantity above available stock</td><td>Order shows expected date or shortage</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC04</td><td>UC03</td><td>Accept an order with enough stock</td><td>Status Accepted, ledger entries created</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC05</td><td>UC03</td><td>Accept an order with short stock</td><td>Transaction rolled back, status unchanged</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC06</td><td>UC04</td><td>Create requisition twice for the same line</td><td>Second request refused</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC07</td><td>UC05</td><td>Creator tries to approve own requisition</td><td>HTTP 403</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC08</td><td>UC05</td><td>Approver returns document for correction</td><td>New version created, status Returned</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC09</td><td>UC07</td><td>Receive more than ordered quantity</td><td>Receipt refused</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC10</td><td>UC07</td><td>Receive serial items with serial list</td><td>One stock row per serial</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC11</td><td>UC08</td><td>Complete stocktake with differences</td><td>Adjustment entries created</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC12</td><td>UC09</td><td>IPN with wrong signature</td><td>Refused, no payment recorded</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC13</td><td>UC09</td><td>Same IPN received twice</td><td>Payment recorded once</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC14</td><td>UC10</td><td>Supplier with late deliveries</td><td>On-time rate calculated correctly</td><td>[TODO: confirm from test run]</td></tr>
+</table>
+<div class="todo">Check each "Actual result" against the test output before submission. Replace with the exact test name if you want to show it in the report.</div>
+
+<h2>5.4 Non-functional testing</h2>
+<p>Non-functional tests check the qualities listed in Table 2. Table 6 gives the test cases.</p>
+<table>
+<tr><th>ID</th><th>Requirement</th><th>Test method</th><th>Result</th></tr>
+<tr><td>NFR-01</td><td>Default deny</td><td>Call each business endpoint with a role that has no permission and check for HTTP 403</td><td>Offline access tests passed (<code>test_access.py</code>, part of the 121/121 run on this round). [TODO: full endpoint scan not yet run.]</td></tr>
+<tr><td>NFR-02</td><td>Password hashing and policy</td><td>Unit tests of password functions and policy</td><td>Offline tests passed (<code>test_core_utils.py</code>, part of the 121/121 run on this round)</td></tr>
+<tr><td>NFR-03</td><td>Login rate limit</td><td>Repeat login requests from one client</td><td>Passed (sixth request returns 429). Limits from different real clients are not tested because the team had one network.</td></tr>
+<tr><td>NFR-04</td><td>Security headers</td><td>Read the response headers of the live backend and the live frontend</td><td>[TODO: record the result after the security branch is merged.]</td></tr>
+<tr><td>NFR-05</td><td>Data integrity</td><td>Run database tests with CHECK constraints enabled</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>NFR-06</td><td>Audit log</td><td>Check the audit table after accept, approve and receive actions</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>NFR-07</td><td>Response time</td><td>Measure the time of five key endpoints ten times each on the live site</td><td>[TODO: measure and record the average and the maximum.]</td></tr>
+<tr><td>NFR-08</td><td>Availability</td><td>Check the health endpoint after a period without traffic</td><td>[TODO: record the first-response time after sleep.]</td></tr>
+<tr><td>NFR-10</td><td>Maintainability</td><td>Run the migration runner twice on a copy of the database</td><td>[TODO: run twice and record]</td></tr>
+</table>
+
+<h2>5.5 Problems found and solved</h2>
+<p>During the project, we found several problems. Two examples show the process.</p>
+<ul>
+  <li><b>Customer endpoints returned HTTP 403.</b> The payment endpoints for customers used the admin transaction helper, so customers were refused. We changed them to the normal transaction helper and added a test.</li>
+  <li><b>Nested data was refused.</b> The validation helper rejected nested structures, but the workflow steps need them. We extended the validation for this one case and kept the rule for other endpoints.</li>
+</ul>
+<p>We also found a known issue with the test database. Sometimes a token was refused because the clock of the application was slightly behind the clock of the database. Running the test again solved the problem. We did not fix it in code, and it is listed in the limitations.</p>
+
+<h2>5.6 Deployment</h2>
+<p>The backend is deployed on Render from the main branch, and each merge starts a new deployment. The frontend is deployed on Vercel and reads the backend address from an environment variable at build time. The database is on TiDB Cloud. Before each change to the production database, we made a full backup and tested the migration on a copy of the database. The copy was then deleted.</p>
+<p>Two settings are important. The first is the list of allowed origins for the browser (CORS). The second is the number of trusted proxies, which tells the rate limiter the real client address when the app runs behind Render's proxy.</p>
+</div>
+
+<!-- CHAPTER 6 -->
+<div class="chapter">
+<h1>Chapter 6. Conclusion</h1>
+
+<h2>6.1 Results</h2>
+<p>We built a supply chain and inventory management system that runs online. It supports the main flow from customer order to delivery, the flow from replenishment to purchase order, the supplier quote process, the approval process, the payment sandbox and the supplier performance score. The system is tested with 121 offline backend tests, 162 database tests and 97 frontend tests. Access control, transactions and constraints protect the data.</p>
+
+<h2>6.2 Limitations</h2>
+<p>The system still has limitations that we know about.</p>
+<ul>
+  <li>Accepted orders reduce stock immediately. A pending order does not reserve stock yet.</li>
+  <li>The login rate limit is kept in the memory of one backend process. It does not share the count between several processes.</li>
+  <li>Some scheduled maintenance tasks are not yet connected to the hosting service.</li>
+  <li>Some default passwords of demonstration accounts still exist in the production database. They must be changed before real use.</li>
+  <li>The frontend build has known warnings from the libraries it uses. They have not been fixed.</li>
+  <li>The payment gateway is only connected to the sandbox. Real payments are not supported.</li>
+  <li>Demand forecasting with machine learning and electronic invoicing were planned but not implemented.</li>
+  <li>The testing was done by our team on a small amount of data. The system was not tested with many users at the same time.</li>
+</ul>
+
+<h2>6.3 Future work</h2>
+<p>Future work includes reserving stock when an order is created, adding a forecast model that runs on a schedule, sharing the rate-limit count between processes, moving the rest of the business logic out of the main file, and adding electronic invoices. We would also like to add end-to-end browser tests.</p>
+
+<h2>6.4 Personal learning</h2>
+<p>[TODO: each member writes a short paragraph (about 80 words) on what they learned and which part they built.]</p>
+</div>
+
+<!-- REFERENCES -->
+<div class="chapter">
+<h1>References</h1>
+<p class="small">Format: follow the course style (for example APA 7). Add the access date for web sources.</p>
+<ol class="small">
+  <li>Flask documentation. Pallets Projects. https://flask.palletsprojects.com/</li>
+  <li>React documentation. Meta Open Source. https://react.dev/</li>
+  <li>PyJWT and Flask-JWT-Extended documentation. https://flask-jwt-extended.readthedocs.io/</li>
+  <li>Flask-Limiter documentation. https://flask-limiter.readthedocs.io/</li>
+  <li>TiDB documentation. PingCAP. https://docs.pingcap.com/tidb/stable</li>
+  <li>MySQL 8.0 Reference Manual. Oracle. https://dev.mysql.com/doc/refman/8.0/en/</li>
+  <li>VNPay sandbox documentation. VNPay. [TODO: add the exact page used.]</li>
+  <li>OWASP Top 10 (2021). OWASP Foundation. https://owasp.org/Top10/</li>
+  <li>OWASP Top 10 for Large Language Model Applications. OWASP Foundation. [TODO: add year and link.]</li>
+  <li>Chopra, S., &amp; Meindl, P. Supply Chain Management: Strategy, Planning, and Operation (7th ed.). Pearson. [TODO: confirm edition and chapter used for ATP and inventory concepts.]</li>
+  <li>Odoo documentation. Odoo S.A. https://www.odoo.com/documentation [TODO: access date]</li>
+  <li>ERPNext documentation. Frappe Technologies. https://docs.erpnext.com/ [TODO: access date]</li>
+  <li>SAP Business One documentation. SAP SE. [TODO: add the exact page used.]</li>
+</ol>
+</div>
+
+<div class="chapter">
+<h1>Appendix A. Automated test list</h1>
+<p>The list below gives the names of the test functions in the repository. The number of tests that pass is higher than the number of functions, because some tests run several cases with different inputs. For this reason, the pass counts in Table 5 (121 offline, 162 database) are not the same as the function counts below.</p>
+<h3><code>backend/tests/test_access.py</code> (10 tests)</h3><ul class='small'>
+<li><code>test_unknown_role_is_denied_everywhere</code></li>
+<li><code>test_every_route_declares_its_roles</code></li>
+<li><code>test_undeclared_route_is_denied_even_for_admin</code></li>
+<li><code>test_unknown_role_cannot_log_in</code></li>
+<li><code>test_locked_account_old_token_is_rejected_on_every_route</code></li>
+<li><code>test_existing_customer_side_roles_still_cannot_reach_internal_data</code></li>
+<li><code>test_supplier_reaches_only_its_own_endpoints</code></li>
+<li><code>test_supplier_endpoints_are_closed_to_other_roles</code></li>
+<li><code>test_supplier_session_is_checked_on_every_request</code></li>
+<li><code>test_only_admin_moves_goods</code></li>
+</ul>
+<h3><code>backend/tests/test_auth_session.py</code> (10 tests)</h3><ul class='small'>
+<li><code>test_health_is_public</code></li>
+<li><code>test_no_token_is_401</code></li>
+<li><code>test_deactivated_user_is_cut_off_immediately</code></li>
+<li><code>test_deleted_user_is_rejected</code></li>
+<li><code>test_role_changed_after_login_forces_relogin</code></li>
+<li><code>test_org_change_forces_relogin</code></li>
+<li><code>test_inactive_organization_is_blocked_with_403</code></li>
+<li><code>test_token_issued_before_password_change_is_rejected</code></li>
+<li><code>test_valid_admin_passes_the_gate</code></li>
+<li><code>test_session_check_db_failure_is_fail_closed</code></li>
+</ul>
+<h3><code>backend/tests/test_core_utils.py</code> (5 tests)</h3><ul class='small'>
+<li><code>test_to_money_rounds_half_up_and_rejects_garbage</code></li>
+<li><code>test_vat_rate_bounds</code></li>
+<li><code>test_line_bill_and_vat_are_exact</code></li>
+<li><code>test_refund_includes_vat_proportionally</code></li>
+<li><code>test_password_policy</code></li>
+</ul>
+<h3><code>backend/tests/test_cpr_flow.py</code> (13 tests)</h3><ul class='small'>
+<li><code>test_staff_request_starts_as_draft</code></li>
+<li><code>test_manager_request_goes_straight_to_submitted</code></li>
+<li><code>test_manager_internal_approval_moves_draft_to_submitted</code></li>
+<li><code>test_internal_approval_only_from_draft</code></li>
+<li><code>test_manager_cannot_approve_for_the_central_admin</code></li>
+<li><code>test_manager_of_other_org_is_rejected</code></li>
+<li><code>test_admin_cannot_skip_internal_approval</code></li>
+<li><code>test_admin_approves_submitted</code></li>
+<li><code>test_staff_can_cancel_only_own_draft</code></li>
+<li><code>test_staff_cannot_cancel_someone_elses_draft</code></li>
+<li><code>test_staff_cannot_cancel_submitted_or_approve</code></li>
+<li><code>test_customer_can_only_cancel</code></li>
+<li><code>test_account_cache_skips_repeat_lookups_and_invalidates</code></li>
+</ul>
+<h3><code>backend/tests/test_orders_returns.py</code> (11 tests)</h3><ul class='small'>
+<li><code>test_org_roles_cannot_create_orders_directly</code></li>
+<li><code>test_admin_order_vat_out_of_range_rejected</code></li>
+<li><code>test_customer_order_price_and_vat_come_from_the_server</code></li>
+<li><code>test_customer_cannot_cancel_an_accepted_order</code></li>
+<li><code>test_customer_cannot_touch_another_customers_order</code></li>
+<li><code>test_admin_cancelling_accepted_order_restores_stock_to_origin_warehouse</code></li>
+<li><code>test_cancel_blocked_when_active_return_exists</code></li>
+<li><code>test_return_requires_completed_order</code></li>
+<li><code>test_return_refund_includes_vat</code></li>
+<li><code>test_received_returns_count_toward_return_limit</code></li>
+<li><code>test_receive_return_does_not_guess_a_warehouse</code></li>
+</ul>
+<h3><code>backend/tests/test_org_and_password.py</code> (11 tests)</h3><ul class='small'>
+<li><code>test_manager_cannot_modify_another_manager</code></li>
+<li><code>test_manager_can_reset_staff_password_and_it_revokes_old_tokens</code></li>
+<li><code>test_manager_cannot_deactivate_or_reset_self_via_member_api</code></li>
+<li><code>test_add_member_rejects_weak_password</code></li>
+<li><code>test_change_password_wrong_current_is_403</code></li>
+<li><code>test_change_password_success_revokes_current_token</code></li>
+<li><code>test_change_password_rejects_same_or_weak</code></li>
+<li><code>test_audit_logs_admin_only</code></li>
+<li><code>test_login_blocked_for_inactive_org_and_logged</code></li>
+<li><code>test_customer_login_respects_inactive_status</code></li>
+<li><code>test_failed_login_is_audited</code></li>
+</ul>
+<h3><code>backend/tests/test_purchase_order_money.py</code> (3 tests)</h3><ul class='small'>
+<li><code>test_purchase_order_line_price_uses_decimal_not_float</code></li>
+<li><code>test_purchase_order_rejects_negative_or_garbage_price</code></li>
+<li><code>test_supplier_create_writes_audit_row</code></li>
+</ul>
+<h3><code>backend/tests/test_replenishment.py</code> (5 tests)</h3><ul class='small'>
+<li><code>test_demand_needs_enough_history</code></li>
+<li><code>test_long_history_is_capped_at_the_window</code></li>
+<li><code>test_safety_stock_and_reorder_point</code></li>
+<li><code>test_quantity_respects_minimum_and_pack</code></li>
+<li><code>test_stockout_date_uses_incoming_by_date</code></li>
+</ul>
+<h3><code>backend/tests/test_security_hardening.py</code> (3 tests)</h3><ul class='small'>
+<li><code>test_api_responses_carry_security_headers</code></li>
+<li><code>test_proxy_trusts_only_the_configured_hop</code></li>
+<li><code>test_no_proxy_trust_by_default</code></li>
+</ul>
+<h3><code>backend/tests/test_simulated_seed.py</code> (2 tests)</h3><ul class='small'>
+<li><code>test_simulation_refuses_a_remote_database</code></li>
+<li><code>test_demand_is_reproducible_and_never_negative</code></li>
+</ul>
+<h3><code>backend/tests/test_stage0_fixes.py</code> (5 tests)</h3><ul class='small'>
+<li><code>test_next_code_is_single_upsert</code></li>
+<li><code>test_system_shaped_codes_are_rejected</code></li>
+<li><code>test_stocktake_completion_applies_count_time_difference</code></li>
+<li><code>test_second_open_stocktake_is_refused</code></li>
+<li><code>test_order_detail_is_tenant_scoped</code></li>
+</ul>
+<h3><code>backend/tests/test_stage1.py</code> (7 tests)</h3><ul class='small'>
+<li><code>test_parse_int_rejects_instead_of_truncating</code></li>
+<li><code>test_parse_int_accepts_integral_values</code></li>
+<li><code>test_password_limit_is_in_bytes</code></li>
+<li><code>test_long_password_still_verifies_old_hash</code></li>
+<li><code>test_malformed_body_is_400</code></li>
+<li><code>test_deleted_individual_customer_session_is_cut</code></li>
+<li><code>test_migration_files_are_well_formed</code></li>
+</ul>
+<h3><code>backend/tests/test_supplier_stats.py</code> (5 tests)</h3><ul class='small'>
+<li><code>test_full_delivery_on_and_after_due</code></li>
+<li><code>test_partial_past_due_is_late_and_open</code></li>
+<li><code>test_not_yet_due_is_not_judged</code></li>
+<li><code>test_orders_the_supplier_never_had_or_refused_are_skipped</code></li>
+<li><code>test_risk_needs_a_sample_but_overdue_is_always_shown</code></li>
+</ul>
+<h3><code>backend/tests/test_tidb_lock.py</code> (2 tests)</h3><ul class='small'>
+<li><code>test_tidb_lock_retry_limit_is_a_conflict</code></li>
+<li><code>test_other_unknown_errors_stay_500</code></li>
+</ul>
+<h3><code>backend/tests/test_vnpay.py</code> (4 tests)</h3><ul class='small'>
+<li><code>test_off_until_all_three_settings_exist</code></li>
+<li><code>test_pay_url_is_sandbox_signed_sorted_in_vietnam_time</code></li>
+<li><code>test_signature_rejects_any_change</code></li>
+<li><code>test_query_reply_must_be_signed</code></li>
+</ul>
+<h3><code>backend/db_v2/tests/test_api_v2.py</code> (128 tests)</h3><ul class='small'>
+<li><code>test_login_flows</code></li>
+<li><code>test_master_data_and_inventory</code></li>
+<li><code>test_procurement_cycle</code></li>
+<li><code>test_sales_cycle</code></li>
+<li><code>test_stocktake</code></li>
+<li><code>test_org_members_password_dashboards_audit</code></li>
+<li><code>test_database_invariants_after_workflows</code></li>
+<li><code>test_concurrent_document_creation</code></li>
+<li><code>test_client_document_codes_rejected</code></li>
+<li><code>test_stocktake_keeps_movements_after_counting</code></li>
+<li><code>test_order_detail</code></li>
+<li><code>test_invariants_after_stage0</code></li>
+<li><code>test_edit_organization_customer_without_phone</code></li>
+<li><code>test_admin_provisions_accounts</code></li>
+<li><code>test_password_byte_limit</code></li>
+<li><code>test_customer_visibility_and_profile</code></li>
+<li><code>test_cpr_is_never_stuck</code></li>
+<li><code>test_cancelled_po_reopens_pr_and_prices</code></li>
+<li><code>test_revenue_counts_completed_minus_returns</code></li>
+<li><code>test_deleted_customer_cannot_trade</code></li>
+<li><code>test_bad_input_is_400</code></li>
+<li><code>test_migrations_are_recorded_once</code></li>
+<li><code>test_invariants_after_stage1</code></li>
+<li><code>test_s2_setup</code></li>
+<li><code>test_s2_reserve_consume_release</code></li>
+<li><code>test_s2_legacy_accepted_order_keeps_old_behaviour</code></li>
+<li><code>test_s2_last_unit_has_exactly_one_winner</code></li>
+<li><code>test_s2_concurrent_accept_cancel_complete_and_adjust</code></li>
+<li><code>test_s2_two_promises_for_the_last_unit</code></li>
+<li><code>test_s2_bigger_quantity_keeps_only_the_old_place_in_line</code></li>
+<li><code>test_s2_requested_date_and_stable_line</code></li>
+<li><code>test_s2_atp_sources_and_exclusions</code></li>
+<li><code>test_s2_promise_follows_supply_changes</code></li>
+<li><code>test_s2_overdue_po_without_event_is_not_shown_as_confirmed</code></li>
+<li><code>test_s2_shortage_requisition_is_not_duplicated</code></li>
+<li><code>test_invariants_after_stage2</code></li>
+<li><code>test_access_default_deny_and_isolation</code></li>
+<li><code>test_supplier_account_rules</code></li>
+<li><code>test_supplier_sees_only_own_sent_orders</code></li>
+<li><code>test_supplier_confirm_and_reject</code></li>
+<li><code>test_supplier_date_proposal_needs_admin</code></li>
+<li><code>test_supplier_loses_access_when_locked_or_removed</code></li>
+<li><code>test_supplier_migrations_can_run_again</code></li>
+<li><code>test_rfq_setup</code></li>
+<li><code>test_rfq_create_and_publish_rules</code></li>
+<li><code>test_rfq_suppliers_see_only_their_own</code></li>
+<li><code>test_rfq_quotes_are_versioned_and_hidden_until_close</code></li>
+<li><code>test_rfq_deadline_stops_quotes_and_opens_prices</code></li>
+<li><code>test_rfq_award_creates_exactly_one_order</code></li>
+<li><code>test_rfq_invalid_quote_cannot_win</code></li>
+<li><code>test_rfq_close_early_and_cancel</code></li>
+<li><code>test_rfq_from_requisition</code></li>
+<li><code>test_rfq_concurrent_awards_make_one_order</code></li>
+<li><code>test_rfq_concurrent_quotes_keep_distinct_versions</code></li>
+<li><code>test_ship_in_two_batches</code></li>
+<li><code>test_cancel_shipment_frees_the_plan_but_keeps_the_hold</code></li>
+<li><code>test_complete_button_ships_only_the_rest</code></li>
+<li><code>test_cancel_before_any_dispatch</code></li>
+<li><code>test_close_short_releases_only_the_unshipped_part</code></li>
+<li><code>test_shipment_visibility</code></li>
+<li><code>test_shipment_across_warehouses_and_double_dispatch</code></li>
+<li><code>test_shipment_migrations_can_run_again</code></li>
+<li><code>test_location_codes_are_unique_per_warehouse</code></li>
+<li><code>test_transfer_keeps_total_and_cannot_exceed_the_source</code></li>
+<li><code>test_reserved_stock_can_move_and_dispatch_takes_default_first</code></li>
+<li><code>test_deactivate_only_empty_locations</code></li>
+<li><code>test_concurrent_transfers_and_adjustment_keep_bins_equal_to_stock</code></li>
+<li><code>test_backfill_puts_existing_stock_in_default_and_reruns</code></li>
+<li><code>test_tracking_can_only_change_without_stock</code></li>
+<li><code>test_receipt_of_tracked_goods_needs_valid_lots</code></li>
+<li><code>test_serial_numbers_are_unique_single_units</code></li>
+<li><code>test_issue_takes_earliest_expiry_and_never_expired</code></li>
+<li><code>test_expiry_after_reservation_blocks_dispatch</code></li>
+<li><code>test_adjustments_and_write_off_of_tracked_goods</code></li>
+<li><code>test_transfer_of_tracked_goods_names_the_lot</code></li>
+<li><code>test_return_goes_back_to_the_issued_lot</code></li>
+<li><code>test_direct_po_rejects_deleted_supplier</code></li>
+<li><code>test_only_one_migrate_runs_at_a_time</code></li>
+<li><code>test_movement_check_migration_reruns_on_existing_ledger</code></li>
+<li><code>test_p4_payments_partial_replay_void_and_cancel_guard</code></li>
+<li><code>test_p4_two_full_payments_at_once_only_one_wins</code></li>
+<li><code>test_p4_close_short_reduces_receivable_and_never_below_paid</code></li>
+<li><code>test_p4_rejection_reason_is_structured</code></li>
+<li><code>test_p4_demand_counts_only_committed_orders_by_week</code></li>
+<li><code>test_p4_demand_is_dated_by_the_day_the_customer_needs_it</code></li>
+<li><code>test_p4_lead_time_uses_only_fully_received_lines</code></li>
+<li><code>test_p4_purge_expired_tokens</code></li>
+<li><code>test_p4_logout_stores_token_expiry</code></li>
+<li><code>test_p4_simulated_history_goes_through_the_app_and_stays_consistent</code></li>
+<li><code>test_ctp_needs_a_recipe_and_never_relabels_atp</code></li>
+<li><code>test_ctp_recipe_rejects_nesting_tracked_parts_and_self</code></li>
+<li><code>test_ctp_date_follows_material_and_capacity</code></li>
+<li><code>test_ctp_orders_share_capacity_and_cancel_frees_it</code></li>
+<li><code>test_ctp_materials_are_held_so_they_cannot_be_promised_twice</code></li>
+<li><code>test_ctp_completion_consumes_material_and_receives_goods</code></li>
+<li><code>test_ctp_open_production_is_supply_only_while_materials_are_on_time</code></li>
+<li><code>test_ctp_concurrent_orders_do_not_double_book_a_work_center</code></li>
+<li><code>test_ctp_client_key_replays_the_same_order</code></li>
+<li><code>test_p43_delivery_metrics_count_partial_and_late_receipts</code></li>
+<li><code>test_p43_moving_the_date_does_not_erase_lateness</code></li>
+<li><code>test_p43_unsent_and_refused_orders_are_not_delivery_failures</code></li>
+<li><code>test_p43_period_and_risk_level</code></li>
+<li><code>test_p43_rfq_response_time_ignores_open_invitations</code></li>
+<li><code>test_p43_price_history_and_access</code></li>
+<li><code>test_p42_suggestion_from_history_lead_time_and_stock</code></li>
+<li><code>test_p42_position_counts_each_supply_and_demand_once</code></li>
+<li><code>test_p42_accept_makes_one_pending_request</code></li>
+<li><code>test_p42_two_accepts_at_once_make_one_request</code></li>
+<li><code>test_p42_dismiss_and_validation</code></li>
+<li><code>test_p42_without_history_the_manual_threshold_is_used_and_labelled</code></li>
+<li><code>test_p42_excess_stock_and_manufactured_goods</code></li>
+<li><code>test_p45_definition_rules_and_versions</code></li>
+<li><code>test_p45_old_rules_apply_without_a_workflow_and_to_older_documents</code></li>
+<li><code>test_p45_amount_adds_a_step_and_nobody_skips_it</code></li>
+<li><code>test_p45_return_edit_resubmit_and_reject</code></li>
+<li><code>test_p45_delegation_is_dated_and_cannot_beat_self_approval</code></li>
+<li><code>test_p45_locked_approver_cannot_keep_approving_through_a_delegate</code></li>
+<li><code>test_p45_purchase_order_cannot_be_sent_or_received_before_approval</code></li>
+<li><code>test_p45_rejected_order_is_cancelled_and_frees_its_requisition</code></li>
+<li><code>test_p45_overdue_is_flagged_and_cancel_closes_the_record</code></li>
+<li><code>test_p45_two_approvers_at_once_count_one_step_each</code></li>
+<li><code>test_p46_off_without_configuration</code></li>
+<li><code>test_p46_only_the_owner_pays_and_ipn_books_once</code></li>
+<li><code>test_p46_other_customers_see_nothing</code></li>
+<li><code>test_p46_failed_payment_books_nothing_and_manual_vnpay_is_refused</code></li>
+<li><code>test_p46_money_that_cannot_be_booked_goes_to_review</code></li>
+<li><code>test_p46_expiry_late_ipn_and_concurrent_ipn</code></li>
+<li><code>test_p46_reconcile_books_what_the_gateway_confirms</code></li>
+</ul>
+<h3><code>backend/db_v2/tests/test_db_v2.py</code> (39 tests)</h3><ul class='small'>
+<li><code>test_stock_balance_matches_ledger</code></li>
+<li><code>test_ledger_running_balance_ends_at_on_hand</code></li>
+<li><code>test_balance_equals_v1_inventory_sum</code></li>
+<li><code>test_inspection_views_are_empty</code></li>
+<li><code>test_every_order_has_items_and_money_matches_v1</code></li>
+<li><code>test_invoice_snapshot_equals_order_total</code></li>
+<li><code>test_row_counts_vs_v1</code></li>
+<li><code>test_customer_and_organization_merged</code></li>
+<li><code>test_duplicate_tax_code_kept_once</code></li>
+<li><code>test_orphan_order_uses_legacy_product_not_dropped</code></li>
+<li><code>test_cross_tenant_cpr_link_removed_and_logged</code></li>
+<li><code>test_orphan_user_skipped_and_logged</code></li>
+<li><code>test_backfilled_statuses_satisfy_checks</code></li>
+<li><code>test_po_status_mapping_and_vat_from_header_tax</code></li>
+<li><code>test_grn_item_linked_to_po_line_and_orphan_line_skipped</code></li>
+<li><code>test_multi_warehouse_issue_becomes_two_shipments</code></li>
+<li><code>test_sod_violation_is_reported_not_hidden</code></li>
+<li><code>test_ledger_reference_integrity</code></li>
+<li><code>test_reject_duplicate_stock_balance_row</code></li>
+<li><code>test_reject_reserved_above_on_hand</code></li>
+<li><code>test_reject_negative_stock</code></li>
+<li><code>test_reject_order_linked_to_other_customers_cpr</code></li>
+<li><code>test_reject_shipment_line_from_other_order</code></li>
+<li><code>test_reject_return_line_from_other_order</code></li>
+<li><code>test_reject_receipt_line_from_other_po</code></li>
+<li><code>test_reject_internal_account_with_customer</code></li>
+<li><code>test_reject_customer_account_without_customer</code></li>
+<li><code>test_reject_role_not_matching_account_type</code></li>
+<li><code>test_reject_issue_movement_with_positive_delta</code></li>
+<li><code>test_reject_half_filled_ledger_reference</code></li>
+<li><code>test_reject_second_preferred_supplier_for_a_product</code></li>
+<li><code>test_reject_invoice_whose_totals_do_not_add_up</code></li>
+<li><code>test_reject_completed_stocktake_without_completion_time</code></li>
+<li><code>test_reject_converted_cpr_without_conversion_time</code></li>
+<li><code>test_reject_refunded_return_that_was_not_received</code></li>
+<li><code>test_reject_purchase_order_expected_before_order_date</code></li>
+<li><code>test_reject_physical_delete_of_referenced_master_data</code></li>
+<li><code>test_line_amounts_are_computed_by_database</code></li>
+<li><code>test_invoice_balance_view_after_partial_payment</code></li>
+</ul>
+</div>
+
+</body>
+</html>
