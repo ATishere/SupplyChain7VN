@@ -193,8 +193,8 @@ GitHub Actions --(ping /api/health every 14 min)--> Render</pre>
 <tr><td>NFR-04</td><td>Security: HTTP responses carry security headers and the frontend uses a strict content security policy</td><td>Header check on the live site</td></tr>
 <tr><td>NFR-05</td><td>Data integrity: invalid data (for example negative stock) is refused by the database</td><td>Tests run on a real MySQL-compatible database</td></tr>
 <tr><td>NFR-06</td><td>Auditability: every change to business data is written to the audit log</td><td>Check the audit log after each test action</td></tr>
-<tr><td>NFR-07</td><td>Performance: a typical page request returns within about 2 seconds on the free hosting plan</td><td>Timing of key endpoints on the live site (to be measured)</td></tr>
-<tr><td>NFR-08</td><td>Availability: the backend does not sleep for long periods</td><td>A scheduled ping every 14 minutes; the free plan may still delay the first request</td></tr>
+<tr><td>NFR-07</td><td>Performance: a typical page request returns within about 2 seconds on the free hosting plan</td><td>Measured on the live site: five business endpoints, 10 calls each, all returned HTTP 200. Average 0.22 to 0.39 s; slowest single call 1.74 s (first products call)</td></tr>
+<tr><td>NFR-08</td><td>Availability: the backend does not sleep for long periods</td><td>A scheduled ping every 14 minutes (GitHub Actions); measured runs were hours apart, and the free plan may still delay the first request</td></tr>
 <tr><td>NFR-09</td><td>Cost: the system runs on free or low-cost services</td><td>Deployment configuration is documented</td></tr>
 <tr><td>NFR-10</td><td>Maintainability: the code is split into modules, and database changes use numbered migrations</td><td>Code review; migration runner tests</td></tr>
 </table>
@@ -376,11 +376,11 @@ GitHub Actions --(ping /api/health every 14 min)--> Render</pre>
 
 <h2>4.4 Why the architecture meets the non-functional requirements</h2>
 <ul>
-  <li><b>Security (NFR-01, NFR-02, NFR-03, NFR-04).</b> The default-deny rule in <code>access.py</code> means that a new endpoint is closed until someone opens it. Passwords are hashed with bcrypt. The rate limiter sits in front of the login handler. Security headers and the content security policy are added to all responses.</li>
+  <li><b>Security (NFR-01, NFR-02, NFR-03, NFR-04).</b> The default-deny rule in <code>access.py</code> means that a new endpoint is closed until someone opens it. Passwords are hashed with bcrypt. The rate limiter sits in front of the login handler. Security headers are added to all backend responses (X-Content-Type-Options, X-Frame-Options, Referrer-Policy), and the frontend sends a content security policy. Both are live after PR #5 was merged; before the merge the live site had none of them.</li>
 <li><b>Data integrity (NFR-05).</b> Constraints in the database refuse invalid values even if the application has a bug. Transactions make sure that related changes succeed together.</li>
 <li><b>Auditability (NFR-06).</b> Business handlers call one audit function, so a change is recorded in the same transaction as the change itself.</li>
 <li><b>Performance (NFR-07).</b> A connection pool reuses database connections. Heavy reports are read-only and use indexes on the main keys.</li>
-<li><b>Availability (NFR-08).</b> The scheduled ping keeps the free backend awake. The health endpoint is public and lightweight.</li>
+<li><b>Availability (NFR-08).</b> A scheduled GitHub Actions workflow calls the health endpoint every 14 minutes. GitHub runs scheduled jobs late, and the measured gaps between runs were several hours, so the ping alone does not guarantee that the backend stays awake. The health endpoint is public and lightweight.</li>
 <li><b>Cost (NFR-09).</b> All services used have free tiers, so the design does not need a paid server.</li>
 <li><b>Maintainability (NFR-10).</b> Each module has one job, and migrations are numbered. A new feature adds a module or a migration instead of changing many parts at once.</li>
 </ul>
@@ -663,37 +663,38 @@ def check_access(endpoint, role):
 <p>Table 5 gives examples of functional test cases. The full list is in the test files of the repository.</p>
 <table>
 <tr><th>ID</th><th>Use case</th><th>Input</th><th>Expected result</th><th>Actual result</th></tr>
-<tr><td>TC01</td><td>UC01</td><td>Correct username and password</td><td>HTTP 200 and a token</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC01</td><td>UC01</td><td>Correct username and password</td><td>HTTP 200 and a token</td><td>Passed: test_login_flows (API suite)</td></tr>
 <tr><td>TC02</td><td>UC01</td><td>Wrong password 6 times in one minute</td><td>Sixth request returns HTTP 429</td><td>Passed (from one IP only)</td></tr>
-<tr><td>TC03</td><td>UC02</td><td>Order quantity above available stock</td><td>Order shows expected date or shortage</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC04</td><td>UC03</td><td>Accept an order with enough stock</td><td>Status Accepted, ledger entries created</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC05</td><td>UC03</td><td>Accept an order with short stock</td><td>Transaction rolled back, status unchanged</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC06</td><td>UC04</td><td>Create requisition twice for the same line</td><td>Second request refused</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC07</td><td>UC05</td><td>Creator tries to approve own requisition</td><td>HTTP 403</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC08</td><td>UC05</td><td>Approver returns document for correction</td><td>New version created, status Returned</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC09</td><td>UC07</td><td>Receive more than ordered quantity</td><td>Receipt refused</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC10</td><td>UC07</td><td>Receive serial items with serial list</td><td>One stock row per serial</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC11</td><td>UC08</td><td>Complete stocktake with differences</td><td>Adjustment entries created</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC12</td><td>UC09</td><td>IPN with wrong signature</td><td>Refused, no payment recorded</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC13</td><td>UC09</td><td>Same IPN received twice</td><td>Payment recorded once</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>TC14</td><td>UC10</td><td>Supplier with late deliveries</td><td>On-time rate calculated correctly</td><td>[TODO: confirm from test run]</td></tr>
+<tr><td>TC03</td><td>UC02</td><td>Order quantity above available stock</td><td>Order shows expected date or shortage</td><td>Partly verified: test_s2_atp_sources_and_exclusions (API suite, passed) asserts that /api/atp reports Shortage = 1 and no EarliestDate for a quantity above stock. The order-creation screen was not checked separately</td></tr>
+<tr><td>TC04</td><td>UC03</td><td>Accept an order with enough stock</td><td>Status Accepted, ledger entries created</td><td>Passed: test_s2_reserve_consume_release (API suite)</td></tr>
+<tr><td>TC05</td><td>UC03</td><td>Accept an order with short stock</td><td>Transaction rolled back, status unchanged</td><td>Passed: test_sales_cycle (API suite). Accepting an order above stock returns HTTP 409; stock and the order status stay unchanged</td></tr>
+<tr><td>TC06</td><td>UC04</td><td>Create requisition twice for the same line</td><td>Second request refused</td><td>Passed: test_s2_shortage_requisition_is_not_duplicated (API suite), closest match</td></tr>
+<tr><td>TC07</td><td>UC05</td><td>Creator tries to approve own requisition</td><td>HTTP 403</td><td>Passed: test_p45_delegation_is_dated_and_cannot_beat_self_approval (API suite), closest match</td></tr>
+<tr><td>TC08</td><td>UC05</td><td>Approver returns document for correction</td><td>New version created, status Returned</td><td>Passed: test_p45_return_edit_resubmit_and_reject (API suite) checks the return, the edit and the resubmit. Resubmitting adds exactly one new approval record, and the returned record keeps status Returned. The version number of the approval workflow is not changed by a resubmit, so it is not part of this check</td></tr>
+<tr><td>TC09</td><td>UC07</td><td>Receive more than ordered quantity</td><td>Receipt refused</td><td>Passed: test_procurement_cycle (API suite). Receiving 999 units when only the remainder is open returns HTTP 400; the PO status and the number of receipts stay unchanged</td></tr>
+<tr><td>TC10</td><td>UC07</td><td>Receive serial items with serial list</td><td>One stock row per serial</td><td>Passed: test_serial_numbers_are_unique_single_units (API suite)</td></tr>
+<tr><td>TC11</td><td>UC08</td><td>Complete stocktake with differences</td><td>Adjustment entries created</td><td>Passed: test_stocktake_completion_applies_count_time_difference (offline suite) and test_stocktake (API suite)</td></tr>
+<tr><td>TC12</td><td>UC09</td><td>IPN with wrong signature</td><td>Refused, no payment recorded</td><td>Passed: test_signature_rejects_any_change (offline suite, VNPay signature test)</td></tr>
+<tr><td>TC13</td><td>UC09</td><td>Same IPN received twice</td><td>Payment recorded once</td><td>Passed: test_p46_only_the_owner_pays_and_ipn_books_once (API suite)</td></tr>
+<tr><td>TC14</td><td>UC10</td><td>Supplier with late deliveries</td><td>On-time rate calculated correctly</td><td>Passed: test_partial_past_due_is_late_and_open and test_full_delivery_on_and_after_due (offline suite)</td></tr>
 </table>
-<div class="todo">Check each "Actual result" against the test output before submission. Replace with the exact test name if you want to show it in the report.</div>
 
 <h2>5.4 Non-functional testing</h2>
 <p>Non-functional tests check the qualities listed in Table 2. Table 6 gives the test cases.</p>
 <table>
 <tr><th>ID</th><th>Requirement</th><th>Test method</th><th>Result</th></tr>
-<tr><td>NFR-01</td><td>Default deny</td><td>Call each business endpoint with a role that has no permission and check for HTTP 403</td><td>Offline access tests passed (<code>test_access.py</code>, part of the 121/121 run on this round). [TODO: full endpoint scan not yet run.]</td></tr>
+<tr><td>NFR-01</td><td>Default deny</td><td>Call each business endpoint with a role that has no permission and check for HTTP 403</td><td>Passed for three roles (admin, org_manager, org_staff). A script sent 265 requests with roles that are not allowed to 148 routes; 253 were refused with HTTP 403. The 12 other responses came from public endpoints (health, login, customer login, VNPay callback), which are public by design. Customer and supplier roles were not tested because no test accounts were available. [TODO: run the customer and supplier roles.]</td></tr>
 <tr><td>NFR-02</td><td>Password hashing and policy</td><td>Unit tests of password functions and policy</td><td>Offline tests passed (<code>test_core_utils.py</code>, part of the 121/121 run on this round)</td></tr>
 <tr><td>NFR-03</td><td>Login rate limit</td><td>Repeat login requests from one client</td><td>Passed (sixth request returns 429). Limits from different real clients are not tested because the team had one network.</td></tr>
-<tr><td>NFR-04</td><td>Security headers</td><td>Read the response headers of the live backend and the live frontend</td><td>[TODO: record the result after the security branch is merged.]</td></tr>
-<tr><td>NFR-05</td><td>Data integrity</td><td>Run database tests with CHECK constraints enabled</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>NFR-06</td><td>Audit log</td><td>Check the audit table after accept, approve and receive actions</td><td>[TODO: confirm from test run]</td></tr>
-<tr><td>NFR-07</td><td>Response time</td><td>Measure the time of five key endpoints ten times each on the live site</td><td>[TODO: measure and record the average and the maximum.]</td></tr>
-<tr><td>NFR-08</td><td>Availability</td><td>Check the health endpoint after a period without traffic</td><td>[TODO: record the first-response time after sleep.]</td></tr>
-<tr><td>NFR-10</td><td>Maintainability</td><td>Run the migration runner twice on a copy of the database</td><td>[TODO: run twice and record]</td></tr>
+<tr><td>NFR-04</td><td>Security headers</td><td>Read the response headers of the live backend and the live frontend</td><td>Passed on the live site after PR #5 was merged. The backend health endpoint returns X-Content-Type-Options: nosniff, X-Frame-Options: DENY and Referrer-Policy: no-referrer. The frontend returns a Content-Security-Policy header, X-Frame-Options: DENY and Strict-Transport-Security. Before the merge, the live backend returned none of these headers.</td></tr>
+<tr><td>NFR-05</td><td>Data integrity</td><td>Run database tests with CHECK constraints enabled</td><td>Passed: 39 schema tests and 162 API tests on MySQL 8.0 with CHECK constraints enabled. TiDB was not tested in this round.</td></tr>
+<tr><td>NFR-06</td><td>Audit log</td><td>Check the audit table after accept, approve and receive actions</td><td>Passed in the API suite: test_org_members_password_dashboards_audit checks that the audit log contains LOGIN_OK, LOGIN_FAILED, ORDER_STATUS_CHANGED, GRN_POSTED, RETURN_RECEIVED, STOCKTAKE_COMPLETED, PASSWORD_CHANGED and LOGOUT. Live audit log was not checked.</td></tr>
+<tr><td>NFR-07</td><td>Response time</td><td>Measure the time of five key endpoints ten times each on the live site</td><td>Measured on the live site with a test account: five business endpoints, 10 calls each, all returned HTTP 200. Average 0.22 to 0.39 s; the slowest single call was 1.74 s (first products call). Raw results are in nfr07_ket_qua.csv.</td></tr>
+<tr><td>NFR-08</td><td>Availability</td><td>Check the health endpoint after a period without traffic</td><td>Partly measured. After about 20 minutes without traffic, the first health request took 0.53 s. We could not confirm that the instance had gone to sleep. The keep-alive workflow is set to run every 14 minutes, but its last five scheduled runs were 4 to 6 hours apart, so GitHub delays it and it does not reliably keep the backend awake.</td></tr>
+<tr><td>NFR-10</td><td>Maintainability</td><td>Run the migration runner twice on a copy of the database</td><td>Passed on a disposable MySQL 8.0 container with the schema loaded. The first run applied the migrations up to 056 (exit code 0). The second run reported no new migrations (exit code 0). The schema_version table has 56 rows.</td></tr>
 </table>
+
+<p><b>Live check of the purchase-request approval flow.</b> We checked the flow manually on the live site with the existing accounts, not with automated tests. A staff member (org_staff) created a request, which was saved as a draft. The staff member could view it and cancel it, but the detail view had no edit button. A manager (org_manager) approved the draft internally, which moved it to "pending" and sent it to the central administrator. The administrator sees the pending request and can approve it or convert it to a sales order. We approved one request and did not convert it, because conversion creates a real order. The test requests were cancelled afterwards. The check covered only the roles listed here: customer and supplier were not tested.</p>
 
 <h2>5.5 Problems found and solved</h2>
 <p>During the project, we found several problems. Two examples show the process.</p>

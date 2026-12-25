@@ -19,7 +19,7 @@ Mỗi dòng TC01–TC14 đang ghi `[TODO: confirm from test run]`. Phải chạy
 | NFR-04 | Đọc header bảo mật của backend và frontend trên môi trường đã deploy. Chỉ làm được sau khi PR #5 (`security/hardening`) được merge. |
 | NFR-05 | Chạy test database với ràng buộc CHECK bật, ghi kết quả. |
 | NFR-06 | Kiểm tra bảng audit sau các thao tác duyệt, nhận hàng. |
-| NFR-07 | Đo thời gian phản hồi 5 endpoint chính, mỗi endpoint 10 lần. Ghi trung bình và lớn nhất. |
+| NFR-07 | ✅ Đã đo trên live (5 endpoint × 10 lần, tất cả HTTP 200). Kết quả: `docs/report/nfr07_ket_qua.csv`. |
 | NFR-08 | Đo thời gian phản hồi đầu tiên của health endpoint sau khi server nghỉ. |
 | NFR-10 | Chạy migration hai lần trên bản sao database, ghi kết quả. |
 

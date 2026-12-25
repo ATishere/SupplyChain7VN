@@ -133,7 +133,7 @@ Nếu cổng bị chiếm, đổi số cổng ở tham số thứ hai. Script c�
 - Nguồn báo cáo là `docs/report/report_en.html`. Sửa file này, rồi in ra PDF bằng Chrome:
 
 ```powershell
-& "C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new --disable-gpu --no-pdf-header-footer --print-to-pdf="docs\report\Group 6 - Building a Supply Chain and Inventory Management System.pdf" "docs\report\report_en.html"
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new --disable-gpu --no-pdf-header-footer --print-to-pdf="$((Resolve-Path docs\report).Path)\Group 6 - Building a Supply Chain and Inventory Management System.pdf" "file:///$((Resolve-Path docs\report\report_en.html).Path -replace '\\','/')"
 ```
 
 - Mục nào còn `[TODO]` hoặc ô vàng `.todo` thì phải xử lý trước khi nộp. Xem `docs/report/TODO_TEAM.md`.
