@@ -174,6 +174,10 @@ def test_procurement_cycle(env):
     assert r.status_code == 201 and r.get_json()["Status"] == "Partially_Received"
     assert c("post", f"/api/purchase-orders/{poid}/receipts",
              json={"Items": [{"ProductID": "P-T1", "QuantityReceived": 999}]}).status_code == 400   # vượt phần còn lại
+    # phiếu bị từ chối không làm đổi PO: vẫn đã nhận 10 và chỉ có một phiếu nhận
+    po_mid = next(p for p in c("get", "/api/purchase-orders").get_json() if p["POID"] == poid)
+    assert po_mid["Status"] == "Partially_Received" and po_mid["ReceivedQuantity"] == 10
+    assert len(c("get", f"/api/purchase-orders/{poid}/receipts").get_json()) == 1
     # nhận nốt bằng endpoint cũ
     r = c("patch", f"/api/purchase-orders/{poid}/receive")
     assert r.status_code == 200, r.get_json()
@@ -244,8 +248,11 @@ def test_sales_cycle(env):
                                        "CustomerID": "ORG-T1", "PaymentMethod": "Chuyển khoản"})
     assert r.status_code == 201
     big = r.get_json()["OrderID"]
+    status_of_big = lambda: next(o["Status"] for o in c("get", "/api/orders").get_json() if o["OrderID"] == big)
+    before = status_of_big()
     assert call(env, "boss", "patch", f"/api/orders/{big}/status", json={"Status": "Accepted"}).status_code == 409
     assert sellable(env) == {"P-T1": 18, "P-T2": 15}
+    assert status_of_big() == before != "Accepted"           # duyệt bị từ chối: trạng thái đơn không đổi
     assert c("delete", f"/api/orders/{big}").status_code == 200
 
     # hủy đơn đã duyệt (admin) -> hoàn kho + hủy hóa đơn; khách không được hủy đơn đã duyệt
@@ -2757,11 +2764,18 @@ def test_p45_return_edit_resubmit_and_reject(env, flow):
                                  json={"Items": [{"LineNo": 1, "Quantity": qty}]})
     assert inbox_row(env, pr)["ResubmitLines"] == [{"LineNo": 1, "ProductID": "WF-1", "Quantity": 8}]
     assert inbox_row(env, pr, "boss")["ResubmitLines"] == []
+    returned_approval = inbox_row(env, pr)["ApprovalID"]
+    approvals_of = lambda: sql(env, "SELECT COUNT(*) n FROM approval_instance a JOIN purchase_requisition p "
+                                    "ON p.id=a.doc_id WHERE a.doc_type='PR' AND p.code=%s", (pr,))[0]["n"]
+    approvals_before = approvals_of()
     assert redo("boss", 3).status_code == 403
     assert redo("admin", 0).status_code == 400
     assert redo("admin", 3).status_code == 200
     assert redo("admin", 3).status_code == 409
     assert inbox_row(env, pr)["Amount"] == 3000 and pr_state(env, pr) == "Pending_Approval"
+    assert inbox_row(env, pr)["ApprovalID"] != returned_approval     # trình lại tạo phiên duyệt mới, không ghi đè bản đã trả
+    assert approvals_of() == approvals_before + 1                    # đúng một phiên duyệt mới (lần trình lại thứ hai bị 409)
+    assert sql(env, "SELECT status FROM approval_instance WHERE id=%s", (returned_approval,))[0]["status"] == "Returned"
     assert act(env, "boss", pr, "Reject", Note="không cần").status_code == 200
     assert pr_state(env, pr) == "Rejected"
 
